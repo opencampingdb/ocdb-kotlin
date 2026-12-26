@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For apps that take Android 7.0: it lacks the root that signs the certificates of GitHub's downloads. An app names this file in its own manifest. -->
+<network-security-config>
+    <domain-config>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/ocdb_isrg_roots" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

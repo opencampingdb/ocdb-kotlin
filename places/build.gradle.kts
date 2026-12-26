@@ -1,0 +1,71 @@
+plugins {
+    id("com.android.library")
+    `maven-publish`
+}
+
+group = "io.github.opencampingdb"
+version = "0.1.0"
+
+android {
+    namespace = "io.github.opencampingdb.places"
+    compileSdk = 37
+    defaultConfig {
+        minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    // The same tests run on the JVM, with Robolectric, and on a device, with the SQLite of its Android.
+    sourceSets {
+        for (name in listOf("test", "androidTest")) {
+            getByName(name) {
+                kotlin.directories += "src/sharedTest/kotlin"
+                resources.directories += "src/sharedTest/resources"
+            }
+        }
+    }
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
+    }
+}
+
+kotlin {
+    explicitApi()
+    compilerOptions { allWarningsAsErrors = true }
+}
+
+dependencies {
+    // `update` and `open` are suspend functions, so an app needs it too.
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+}
+
+publishing {
+    publications {
+        register<MavenPublication>("release") {
+            artifactId = "places"
+            afterEvaluate { from(components["release"]) }
+            pom {
+                name = "Open Camping DB places"
+                description = "Read Open Camping DB releases on Android."
+                url = "https://github.com/opencampingdb/ocdb-kotlin"
+                licenses {
+                    license {
+                        name = "Apache-2.0"
+                        url = "https://www.apache.org/licenses/LICENSE-2.0"
+                    }
+                }
+                developers { developer { name = "Open Camping DB" } }
+                scm { url = "https://github.com/opencampingdb/ocdb-kotlin" }
+            }
+        }
+    }
+}

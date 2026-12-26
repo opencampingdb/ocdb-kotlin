@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test, lint and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: ./gradlew :places:testDebugUnitTest :places:lintRelease :places:publishToMavenLocal
+      - name: Download the release the example ships
+        run: java scripts/BundleRelease.java examples/nearby/src/main/assets/ocdb
+      - name: Build the example, shrunk
+        run: ./gradlew :examples:nearby:assembleRelease
+
+  device:
+    name: Test on Android (API ${{ matrix.api }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Android the package takes, with the oldest SQLite.
+          - { api: 24, image: default }
+          # The first to turn write-ahead logging on by itself.
+          - { api: 28, image: default }
+          - { api: 36, image: google_apis }
+    env:
+      IMAGE: system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64
+      # avdmanager and the emulator each look in a folder of their own unless told.
+      ANDROID_AVD_HOME: ${{ github.workspace }}/../avd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build the tests
+        run: |
+          java scripts/BundleRelease.java examples/nearby/src/main/assets/ocdb
+          ./gradlew :places:assembleDebugAndroidTest :examples:nearby:assembleDebug :examples:nearby:assembleDebugAndroidTest
+      - name: Start the emulator
+        run: |
+          sudo chmod 666 /dev/kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --name test --package "$IMAGE" --device pixel_2
+          # The emulator wants 7.4 GB free, which the runner does not always have.
+          sudo rm -rf /opt/hostedtoolcache/CodeQL /usr/share/dotnet /usr/share/swift
+          df -h "$ANDROID_AVD_HOME"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
+          emulator=$!
+          until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do
+            if [ $SECONDS -gt 700 ] || ! kill -0 $emulator; then
+              cat emulator.log
+              exit 1
+            fi
+            sleep 2
+          done
+      - run: ./gradlew :places:connectedDebugAndroidTest :examples:nearby:connectedDebugAndroidTest
+      - name: Show what failed
+        if: failure()
+        run: find . -path '*androidTest-results*' -name '*.xml' -exec grep -h -A 25 '<failure' {} + | head -300
