@@ -177,7 +177,9 @@ public object Jpeg {
                 marker == 0xe0 && holds("JFIF\u0000") && length == 14 -> null
                 marker == 0xe2 && holds("ICC_PROFILE\u0000") -> null
                 marker == 0xee && holds("Adobe") && length <= 12 -> null
-                marker in 0xc0..0xcf || marker in 0xda..0xdf -> null
+                // The number of lines and the restart interval have one length. Decoders read no JPG, DHP or EXP segment.
+                marker == 0xdc || marker == 0xdd -> if (length == 2) null else Metadata.OTHER
+                marker in 0xc0..0xcf && marker != 0xc8 || marker == 0xda || marker == 0xdb -> null
                 else -> Metadata.OTHER
             }
         }

@@ -409,6 +409,9 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         val done = HashSet<String>()
         val tried = HashSet<String>()
 
+        /** The requests to erase it has met, as their type and contributor. */
+        val erasing = HashSet<Pair<String, String?>>()
+
         /** What became of each item in this round. */
         val outcomes = HashMap<String, Answer.Outcome>()
         var sent = 0
@@ -445,6 +448,7 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         val held = HashSet<String>()
         for (i in queue.indices) {
             var item = queue[i]
+            if (item.type in ERASURE_OF.values) flush.erasing += item.type to item.contributor
             if (item.key in flush.done || item.key in flush.tried) continue
             var unsent: Answer.Outcome? = null
             val erasure = ERASURE_OF[item.type]
@@ -453,6 +457,10 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
             } else if (erasure != null && item.contributor != null && queue.drop(i + 1).any { it.type == erasure && it.contributor == item.contributor }) {
                 // Sent after the request to erase them, it would be a new review or vote.
                 unsent = Answer.Outcome.Dropped
+            } else if (erasure != null && (erasure to item.contributor) in flush.erasing) {
+                // Sent after the request, it goes in a later flush: the intake erases what it receives in the same second.
+                item.placeId(places)?.let { held += it }
+                continue
             } else if (item.type == "photo_erasure" && item.contributor in uploads) {
                 // A photo on its way would arrive after the request, and stay. The end of the upload sends it.
                 hasHeldErasure = true
@@ -743,6 +751,18 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
             }
         }
     }
+
+    private val erasures = HashMap<String, Int>()
+
+    /** How many times the contributor's photos were asked to be erased, to tell whether it was while one was on its way. */
+    fun erasures(contributor: String): Int = erasures[contributor] ?: 0
+
+    fun countErasure(contributor: String) {
+        erasures[contributor] = erasures(contributor) + 1
+    }
+
+    /** Whether a request to erase the contributor's photos is still queued. A photo sent before it would go with the others. */
+    suspend fun isErasureQueued(contributor: String): Boolean = serial { readQueue().any { it.type == "photo_erasure" && it.contributor == contributor } }
 
     /** Photos settled but still in the stored list, by the whole entry: a key alone can name another photo by now. */
     private val settledPhotos = HashSet<String>()

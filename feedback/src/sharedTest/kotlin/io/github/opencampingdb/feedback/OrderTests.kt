@@ -3,6 +3,7 @@ package io.github.opencampingdb.feedback
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opencampingdb.places.Location
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -140,6 +141,28 @@ class OrderTests {
         assertEquals(listOf("photo_erasure"), service.arrived)
     }
 
+    @Test fun whatIsWrittenAfterARequestToEraseGoesInALaterFlush() = runTest {
+        val client = FeedbackClient(options())
+        service.isOffline = true
+        client.eraseReviews(CONTRIBUTOR, consent = true)
+        clock += HOUR
+        client.review(4)
+        // A correction to the same place waits with it, and others do not.
+        client.showers(true)
+        client.showers(false, ELSEWHERE)
+        service.isOffline = false
+        service.fails = "review_erasure"
+        clock += 24 * HOUR
+        client.flush()
+        assertEquals(listOf("report false"), service.arrived)
+        service.fails = null
+        clock += 24 * HOUR
+        client.flush()
+        assertEquals(listOf("report false", "review_erasure"), service.arrived)
+        client.flush()
+        assertEquals(listOf("report false", "review_erasure", "review 4", "report true"), service.arrived)
+    }
+
     @Test fun aCorrectionFollowsWhatItCorrects() = runTest {
         val client = FeedbackClient(options())
         service.isOffline = true
@@ -195,13 +218,19 @@ class OrderTests {
     // Photos of a new place
 
     @Volatile private var status: NewPlaceStatus = NewPlaceStatus.Waiting
+
+    /** While set, the app is looking a new place up. */
+    @Volatile private var looking: CompletableDeferred<Unit>? = null
     private val settled = CopyOnWriteArrayList<PhotoSettled>()
     private val outcomes get() = settled.map { it.outcome::class.java.simpleName }
 
     private fun photos() = PhotoClient(
         options(),
         object : NewPlacePhotos {
-            override suspend fun status(ref: String) = status
+            override suspend fun status(ref: String): NewPlaceStatus {
+                looking?.await()
+                return status
+            }
 
             override suspend fun load(key: String) = PhotoFiles(jpeg, jpeg)
 
@@ -337,6 +366,50 @@ class OrderTests {
         assertEquals(listOf("Erased", "Sent"), outcomes)
     }
 
+    @Test fun noPhotoIsSentBeforeARequestToEraseThatIsStillQueued() = runTest {
+        val photos = photos()
+        suspend fun send() = photos.send(PhotoFiles(jpeg, jpeg), PlaceTarget.Id(PLACE), CONTRIBUTOR, consent = true)
+        service.fails = "photo_erasure"
+        assertEquals(SubmitResult.Queued, photos.erasePhotos(CONTRIBUTOR, consent = true))
+        clock += HOUR
+        assertEquals(PhotoResult.Offline, send())
+        photos.wait("one")
+        status = NewPlaceStatus.Sent(PLACE)
+        photos.flush()
+        assertEquals(emptyList<PhotoSettled>(), settled)
+        assertEquals(emptyList<String>(), service.arrived)
+        service.fails = null
+        assertTrue(send() is PhotoResult.Sent)
+        photos.flush()
+        assertEquals(listOf("photo_erasure", "photo", "photo"), service.arrived)
+        assertEquals(listOf("Sent"), outcomes)
+    }
+
+    @Test fun aPhotoIsNotSentWhenItsPlaceWasBeingLookedUpAsTheRequestToEraseCame() = runTest {
+        for (found in listOf(NewPlaceStatus.Waiting, NewPlaceStatus.Sent(PLACE))) {
+            val photos = photos()
+            service.arrived.clear()
+            status = found
+            val gate = CompletableDeferred<Unit>().also { looking = it }
+            val sending = async(start = CoroutineStart.UNDISPATCHED) { photos.send(PhotoFiles(jpeg, jpeg), PlaceTarget.New("new"), CONTRIBUTOR, consent = true, key = "one") }
+            photos.erasePhotos(CONTRIBUTOR, consent = true)
+            gate.complete(Unit)
+            assertEquals(PhotoResult.Rejected(0, "erased"), sending.await())
+            status = NewPlaceStatus.Sent(PLACE)
+            photos.flush()
+            assertEquals(listOf("photo_erasure"), service.arrived)
+            assertEquals(emptyList<String>(), photos.waitingPhotoKeys())
+        }
+    }
+
+    @Test fun erasedPhotosAreToldWhenTheRequestCannotBeSaved() = runTest {
+        val photos = photos()
+        photos.wait("one")
+        disk.failsWriting = "ocdb.photos.queue"
+        assertThrown<IOException> { photos.erasePhotos(CONTRIBUTOR, consent = true) }
+        assertEquals(listOf("Erased"), outcomes)
+    }
+
     @Test fun aWaitingPhotoNeedsAContributorTheServiceTakes() = runTest {
         val error = assertThrown<FeedbackException.Invalid> { photos().wait("one", "me@example.com") }
         assertEquals(listOf("contributor must be 16 to 128 characters of letters, digits, _ and -"), error.problems)
@@ -349,6 +422,14 @@ class OrderTests {
         for (marker in listOf(0xf0, 0x02, 0xbf)) {
             assertArrayEquals("$marker", start + picture, Jpeg.withoutMetadata(start + bytes(0xff, marker, 0, 14) + "Exif\u0000\u0000GPSxxx".encodeToByteArray() + picture))
         }
+        // Decoders read none of these, or read them at one length only.
+        for (marker in listOf(0xc8, 0xde, 0xdf, 0xdc, 0xdd)) {
+            val file = start + bytes(0xff, marker, 0, 11) + "Exif\u0000\u0000GPS".encodeToByteArray() + picture
+            assertEquals(listOf(Jpeg.Metadata.OTHER), Jpeg.metadata(file))
+            assertArrayEquals("$marker", start + picture, Jpeg.withoutMetadata(file))
+        }
+        val restarts = start + bytes(0xff, 0xdd, 0, 4, 0, 8) + picture
+        assertArrayEquals(restarts, Jpeg.withoutMetadata(restarts))
         assertArrayEquals(start + picture, Jpeg.withoutMetadata(start + bytes(0xff, 0xee, 0, 17) + "Adobe GPS -33.8".encodeToByteArray() + picture))
         val transform = start + bytes(0xff, 0xee, 0, 14) + "Adobe".encodeToByteArray() + bytes(0, 100, 0, 0, 0, 0, 1) + picture
         assertArrayEquals(transform, Jpeg.withoutMetadata(transform))
