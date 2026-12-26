@@ -3,9 +3,6 @@ plugins {
     `maven-publish`
 }
 
-group = "io.github.opencampingdb"
-version = "0.1.0"
-
 android {
     namespace = "io.github.opencampingdb.places"
     compileSdk = 37

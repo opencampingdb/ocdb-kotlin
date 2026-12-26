@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ocdb-kotlin"
-include(":places", ":examples:nearby")
+include(":places", ":feedback", ":examples:nearby")

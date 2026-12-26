@@ -1,26 +1,34 @@
 # Open Camping DB for Kotlin
 
-Read [Open Camping DB](https://github.com/opencampingdb/data) releases on Android. The package downloads the latest release, checks it, keeps a copy on the device, updates it only when a new release is out, and answers the common questions a Connecting app (an app that reads Open Camping DB releases) asks: what is near this point, what is this place, what do I call it, and what attribution do I show. It works offline once it has a copy.
+Two packages for Android apps, of the same version:
 
-It does in Kotlin what [`@opencampingdb/places`](https://github.com/opencampingdb/places-js) does in JavaScript and [ocdb-swift](https://github.com/opencampingdb/ocdb-swift) does in Swift, on the release's SQLite database. It uses Android's own SQLite and JSON, and its only dependency is `kotlinx-coroutines-core`.
+| Package | | In JavaScript |
+| --- | --- | --- |
+| `places` | Reads [Open Camping DB](https://github.com/opencampingdb/data) releases | [`@opencampingdb/places`](https://github.com/opencampingdb/places-js) |
+| `feedback` | Sends reports, reviews, checks and photos: see [Send feedback](#send-feedback) | [`@opencampingdb/feedback`](https://github.com/opencampingdb/feedback-engine/tree/main/packages/sdk) |
+
+Each does in Kotlin what the JavaScript package does, and what [ocdb-swift](https://github.com/opencampingdb/ocdb-swift) does in Swift. They use Android's own SQLite, JSON and networking, and their only outside dependency is `kotlinx-coroutines-core`.
+
+`places` downloads the latest release, checks it, keeps a copy on the device, updates it only when a new release is out, and answers the common questions a Connecting app (an app that reads Open Camping DB releases) asks: what is near this point, what is this place, what do I call it, and what attribution do I show. It works offline once it has a copy.
 
 ## Install
 
-Android 7 (API 24) and Kotlin 2.2, or later. The package is not on Maven Central yet. Until it is, build it from a clone of this repository:
+Android 7 (API 24) and Kotlin 2.2, or later. This is a beta. The packages are not on Maven Central yet. Until they are, build them from a clone of this repository:
 
 ```sh
-./gradlew :places:publishToMavenLocal
+./gradlew publishToMavenLocal
 ```
 
 Then add `mavenLocal()` to your repositories, and:
 
 ```kotlin
 dependencies {
-    implementation("io.github.opencampingdb:places:0.1.0")
+    implementation("io.github.opencampingdb:places:0.1.0-beta.1")
+    implementation("io.github.opencampingdb:feedback:0.1.0-beta.1") // only to send feedback
 }
 ```
 
-The package adds the `INTERNET` permission to your app, and needs no shrinker rules.
+They add the `INTERNET` permission to your app, and need no shrinker rules.
 
 ### Android 7.0
 
@@ -151,12 +159,115 @@ Kinds, sources and other lists may gain values in any release. Each is a class t
 
 A copy shipped in the app is not checked against a SHA-256, as it is inside the app's own signature. Its release row is.
 
-The package makes no requests but those for the manifest and the files it names, and sends nothing about the user.
+`places` makes no requests but those for the manifest and the files it names, and sends nothing about the user.
+
+## Send feedback
+
+`feedback` sends what travellers and owners say about places to an Open Camping DB intake. The rules an app follows, what each fact and report may hold, and what the intake decides are in the [integration guide](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md). It is written for the JavaScript package, whose calls these match.
+
+1. Ask for an app key with the **App key** form in [feedback-engine](https://github.com/opencampingdb/feedback-engine/issues/new/choose). Until you have one, the public test key `ocdb-test-0000000000000000` answers reports, reviews and checks, and keeps nothing. Never ship it.
+2. Make one client and keep it for the life of the app. Two over the same storage would each save over the other's queue, so use it from one process of the app.
+3. Show `FeedbackConsent.TITLE` and `TEXT` with an agree button, and pass `consent = true` only once the traveller agreed. Without it nothing is sent.
+
+```kotlin
+val feedback = FeedbackClient(
+    FeedbackOptions(
+        endpoint = "https://ocdb-feedback-intake.scrytch.workers.dev",
+        appKey = "ocdb-test-0000000000000000",
+        appVersion = "1.0.0",
+        storage = FileFeedbackStorage(context),
+        onAnswered = { answer ->
+            // What became of each item, now or on a later flush. `ref` is your own record's id.
+            val outcome = answer.outcome
+            if (outcome is Answer.Outcome.Sent) println("${answer.ref} ${outcome.id} ${outcome.decision}")
+        },
+    ),
+)
+
+val report = Report.fact(FactName.SHOWERS, true, FirstHand.SAYS_SO)
+when (val result = feedback.report(report, about = PlaceTarget.Id(place.id), consent = hasAgreed, ref = "draft-1")) {
+    is SubmitResult.Sent -> println(if (result.decision == ItemDecision.Live) "Shown to everyone at once" else "Sent, and checked before it shows")
+    SubmitResult.Queued -> println("Saved. It goes when there is a connection")
+    is SubmitResult.Rejected -> println("Refused ${result.httpStatus}")
+}
+```
+
+The calls may be made from any thread, the main one too. Everything but an owner's request or a photo is saved before it is sent, so nothing is lost offline. Call `flush()` when the app comes to the foreground. An item is dropped only when the intake itself refuses it, when it is over 30 days old, when the queue is over 100 items (the oldest goes, but never a request to erase something, and items being sent are not counted), or when the new place it waits for was dropped. `onAnswered` hears of each. Later versions may add to the results and lists of reasons, so give a `when` over one an `else`. A call throws `FeedbackException.Invalid`, with every reason, when the intake would refuse the input, and then nothing is queued.
+
+On Android 7.0, the certificate of the intake or photo service must come from a root that version trusts: see [Android 7.0](#android-70), whose configuration covers GitHub's downloads alone.
+
+### `FeedbackClient`
+
+| | |
+| --- | --- |
+| `report(report, about, ...)` | A `Report`: `fact`, `doubt`, `clear`, `contact`, `closed`, `reopened`, `wrongLocation`, `name`, `description`, `kind`, `remove`, `commonsMismatch` or `other`. |
+| `reportFacts(facts, about, ...)` | A traveller's edit of one place: every fact they set, checked together and sent at once. |
+| `addPlace(place, ...)` | A place that is not in the data. Its id is `PlaceId.ofNewPlace` of the id it was sent under. |
+| `review(review, of, ...)`, `check(check, of, ...)` | A review, and whether a place is still there. |
+| `reportReview`, `eraseReviews` | Reports a published review, and asks for a contributor's reviews to be removed. |
+| `withdraw(place, ...)` | Takes back a place this install added, within 24 hours. |
+| `claimPlace`, `listPlace`, `updatePlace` | An owner's requests, sent at once and never queued. Show `FeedbackConsent.OWNER_TERMS_SUMMARY` first. |
+| `flush(ignoringBackoff)`, `pending()`, `queueSummary()`, `queuedRefs()` | Sends what is due, and how the queue stands. |
+| `newPlace(ref)`, `progress(ids)` | Where a new place, and each contribution, is. |
+
+`report`, `reportFacts`, `addPlace`, `review` and `check` take `wait = false` to answer as soon as the input is saved, without waiting for the network.
+
+To say more about a place the traveller has just added, give `addPlace` a `ref` and name the place `PlaceTarget.New(ref)`. Those items wait until the new place has its id.
+
+### `FeedbackOptions`
+
+| | Default | |
+| --- | --- | --- |
+| `storage` | | Where the queue and device id are kept. `FileFeedbackStorage(context)` keeps them in files in the app's own folder that is left out of backups. |
+| `transport` | `HttpTransport()` | Makes the requests. It follows no redirect, which could carry the app key to another host. |
+| `attest`, `onAttestationRejected` | none | Proves the app is genuine: see below. |
+| `humanCheck` | none | Gives a Cloudflare Turnstile token, for an app key that needs one. |
+| `onAnswered`, `onQueueUnreadable` | none | Hear what became of each item, and of a stored queue that could not be read. Each may call the client. |
+| `timeout`, `maxQueueLength`, `maxQueueAge`, `maxBatchSize` | 30 seconds, 100, 30 days, 50 | |
+| `storagePrefix`, `deviceId` | `ocdb.feedback`, a stored random UUID | |
+
+### Play Integrity
+
+An app key may need each request to carry a Play Integrity token. Make it with a [standard request](https://developer.android.com/google/play/integrity/standard) whose request hash is the body's SHA-256, as [section 7 of the guide](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#7-prove-the-app-with-app-attest-or-play-integrity) says:
+
+```kotlin
+attest = { request -> mapOf("x-attest-platform" to "android", "x-attest-token" to playIntegrityToken(request.sha256)) },
+```
+
+`playIntegrityToken` is the app's own function. When it throws, the item stays queued. So does one whose token the intake refuses, and `onAttestationRejected` hears why.
+
+### Check a form before it is sent
+
+`FeedbackText` tidies names and text (`tidyName`, `tidyText`, `formatPhone`) and finds what would be held (`firstProblem`). `FactName.accepts` says whether a fact takes a value. `FeedbackLinks` checks contacts and links, `OpeningHours` opening hours and open months, and `Charge` a charge. They answer as the intake does.
+
+### What changed since the last release
+
+The intake lists new places and changes that are already live at `GET /v1/places/recent`. Read it with `RecentList.read`, and lay the changes over a place with `place.withRecentChanges(list.changes, places.dataVersion)`. [The recent list](https://github.com/opencampingdb/feedback-engine/blob/main/docs/integration.md#the-recent-list) says how to show it.
+
+### Photos
+
+Open Camping DB holds no photos. `PhotoClient` sends them to a photo service of your own, made with Open Camping DB's photo kit: see [photos.md](https://github.com/opencampingdb/feedback-engine/blob/main/docs/photos.md).
+
+```kotlin
+val photos = PhotoClient(
+    FeedbackOptions(endpoint = "https://photos.example.org", appKey = "example-key", appVersion = "1.0.0", storage = FileFeedbackStorage(context)),
+    object : NewPlacePhotos {
+        override suspend fun status(ref: String) = feedback.newPlace(ref)
+        override suspend fun load(key: String) = savedPhoto(key)
+        override suspend fun onSettled(settled: PhotoSettled) = forgetPhoto(settled.key)
+    },
+)
+val sent = photos.send(PhotoFiles(full, thumbnail), of = PlaceTarget.Id(place.id), contributor, consent = hasAgreed, PhotoDetails(caption = "The river sites"))
+```
+
+Both files must be upright JPEGs, `full` about 1600 px and up to 1.5 MB, `thumbnail` about 400 px and up to 200 KB. Where and when a photo was taken, and all its other metadata, is removed before it leaves the phone. That needs a file that can be read to its end: when `Jpeg.metadata(Jpeg.withoutMetadata(file))` is not empty, the file is damaged and is refused, so decode it and encode it again first. A photo is sent at once: on `PhotoResult.Offline`, keep the files and try again. `NewPlacePhotos` is needed only for photos of a place that has no id yet, which wait for a later `flush`.
+
+The client also has `photoPass`, `vote`, `reportPhoto`, `removePhoto`, `erasePhotos`, `setHeroPhoto` and `progress`.
 
 ## Reporting problems
 
-Open an issue on [opencampingdb/ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin/issues) for a problem with this package. For a problem with the data itself, open one on [opencampingdb/data](https://github.com/opencampingdb/data/issues).
+Open an issue on [opencampingdb/ocdb-kotlin](https://github.com/opencampingdb/ocdb-kotlin/issues) for a problem with these packages. For a problem with the data itself, open one on [opencampingdb/data](https://github.com/opencampingdb/data/issues).
 
 ## Licence
 
-The package is under the Apache License 2.0. The data it reads is under the ODbL 1.0, with contents under the DbCL 1.0: see the [data repository](https://github.com/opencampingdb/data).
+The packages are under the Apache License 2.0. The data is under the ODbL 1.0, with contents under the DbCL 1.0: see the [data repository](https://github.com/opencampingdb/data).
