@@ -16,6 +16,7 @@ import io.github.opencampingdb.places.Places
 import io.github.opencampingdb.places.PlacesException
 import io.github.opencampingdb.places.UpdateResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -31,6 +32,7 @@ class NearbyModel(application: Application) : AndroidViewModel(application) {
         private set
 
     private var places: Places? = null
+    private var searching: Job? = null
 
     init {
         viewModelScope.launch {
@@ -48,22 +50,26 @@ class NearbyModel(application: Application) : AndroidViewModel(application) {
 
     fun showOvernightOnly(only: Boolean) {
         overnightOnly = only
-        viewModelScope.launch { search() }
+        search()
     }
 
     fun refresh() {
         viewModelScope.launch { places?.update() }
     }
 
-    private suspend fun search() {
-        val places = places ?: return
-        val groups = if (overnightOnly) setOf(PlaceGroup.OVERNIGHT) else null
-        try {
-            // Reading places blocks, so not on the main thread.
-            found = withContext(Dispatchers.IO) { places.near(LATITUDE, LONGITUDE, radiusKm = 50.0, groups = groups) }
-            attribution = places.attribution
-        } catch (error: PlacesException) {
-            message = error.message
+    private fun search() {
+        // Or a slow search could end after a newer one and show the wrong places.
+        searching?.cancel()
+        searching = viewModelScope.launch {
+            val places = places ?: return@launch
+            val groups = if (overnightOnly) setOf(PlaceGroup.OVERNIGHT) else null
+            try {
+                // Reading places blocks, so not on the main thread.
+                found = withContext(Dispatchers.IO) { places.near(LATITUDE, LONGITUDE, radiusKm = 50.0, groups = groups) }
+                attribution = places.attribution
+            } catch (error: PlacesException) {
+                message = error.message
+            }
         }
     }
 

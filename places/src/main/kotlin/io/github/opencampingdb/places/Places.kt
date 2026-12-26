@@ -68,7 +68,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             val now = resolve(database, id) ?: return null
             val row = row(database, now) ?: return null
             // Not null, which says the place was removed.
-            Place.fromRecord(row.record ?: throw PlacesException("the record of $now is not text"))
+            Place.fromRecord(row.record ?: throw PlacesException("the record of $now is not text that can be read"))
         }
 
     /**
@@ -157,7 +157,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             var last = Long.MIN_VALUE
             while (true) {
                 // A few at a time, and read into places afterwards, so other threads' calls get their turn on the connection.
-                val rows = query(database, "SELECT rowid, record FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", listOf(last)) { it.getLong(0) to it.textOrNull(1) }
+                val rows = query(database, "SELECT rowid, $RECORD FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", listOf(last)) { it.getLong(0) to it.textOrNull(1) }
                 last = rows.lastOrNull()?.first ?: return
                 for ((_, record) in rows) record?.let(::readable)?.let(action)
             }
@@ -188,6 +188,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             database.rows(sql, values, read)
         } catch (error: SQLiteException) {
             throw PlacesException("the database could not be read: ${error.message}", error)
+        } catch (error: IllegalStateException) {
+            // What Android 7 and 8 throw for a row they cannot fit in memory.
+            throw PlacesException("the database could not be read: ${error.message}", error)
         }
 
     private fun resolve(database: SQLiteDatabase, id: String): String? {
@@ -195,10 +198,10 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         return query(database, "SELECT p.id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id = ?", listOf(id)) { it.textOrNull(0) }.firstOrNull()
     }
 
-    /** A place's row. The record is null when it is not text. */
+    /** A place's row. The record is null when it is not text, or too long. */
     private class Row(val record: String?)
 
-    private fun row(database: SQLiteDatabase, id: String): Row? = query(database, "SELECT record FROM places WHERE id = ?", listOf(id)) { Row(it.textOrNull(0)) }.firstOrNull()
+    private fun row(database: SQLiteDatabase, id: String): Row? = query(database, "SELECT $RECORD FROM places WHERE id = ?", listOf(id)) { Row(it.textOrNull(0)) }.firstOrNull()
 
     /** The place, or null when its record is not one that can be read. */
     private fun readable(record: String): Place? =
@@ -209,6 +212,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         }
 
     public companion object {
+        /** The record, or null when it is over 60 times the longest there is: Android fails to read a row over 2 MB. */
+        private const val RECORD = "CASE WHEN length(record) <= 400000 THEN record END"
+
         /** The newest `format_version` this package reads. Releases of this format or lower are read, whatever their `format_minor`. */
         public const val SUPPORTED_FORMAT_VERSION: Int = 13
 

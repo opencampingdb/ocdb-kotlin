@@ -2,6 +2,7 @@ package io.github.opencampingdb.places
 
 /** What [Places.update] did. */
 public class UpdateResult internal constructor(
+    /** What happened. A later version may add to these, so a `when` over them needs an `else`. */
     public val status: Status,
     /** The release open after the call. */
     public val dataVersion: String,
@@ -51,7 +52,7 @@ public class UpdateResult internal constructor(
     override fun toString(): String = describe("UpdateResult", listOf("status", "dataVersion", "reason", "stored", "message"), values)
 }
 
-/** Why an update failed. */
+/** Why an update failed. A later version may add to these, so a `when` over them needs an `else`. */
 public enum class UpdateFailure {
     /** A request failed or was stopped, or the server answered other than 2xx. */
     NETWORK,
@@ -74,10 +75,13 @@ public enum class UpdateFailure {
 
 /** Thrown by [Places.open] when there is no copy to open and none could be downloaded. */
 public class OpenException internal constructor(
-    /** Why the download failed, or null when the latest release is of a format or layout this version of the package does not read. */
+    /** Why the download failed, or null when [isFormatUnsupported]. */
     public val reason: UpdateFailure?,
     message: String,
-) : Exception(message)
+) : Exception(message) {
+    /** Whether the latest release is of a format or layout this version of the package does not read. A newer version of the package may read it. */
+    public val isFormatUnsupported: Boolean get() = reason == null
+}
 
 /** Thrown by the calls that read places when the database, or a record in it, could not be read. */
 public class PlacesException internal constructor(message: String, cause: Throwable? = null) : Exception(message, cause)

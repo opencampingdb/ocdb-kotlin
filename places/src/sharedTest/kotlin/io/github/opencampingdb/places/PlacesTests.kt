@@ -65,6 +65,14 @@ class PlacesTests {
         assertEquals(Id.TOILET, first.places.resolveId(Id.TOILET))
     }
 
+    @Test fun leavesOutARecordTooLongForAndroidToRead() = test {
+        val records = fixturePlaces().onEach { if (it.getString("id") == Id.NAMED_CAMP) it.put("description", "long ".repeat(600_000)) }
+        val places = opened(release(places = records)).places
+        assertEquals(7, places.all().size)
+        assertEquals(7, places.near(-25.0, 140.0, radiusKm = 3000.0).size)
+        assertThrows(PlacesException::class.java) { places[Id.NAMED_CAMP] }
+    }
+
     @Test fun refusesAPointThatIsNotOnTheEarth() = test {
         val places = opened().places
         val refused = IllegalArgumentException::class.java

@@ -22,6 +22,16 @@ dependencies {
 
 The package adds the `INTERNET` permission to your app, and needs no shrinker rules.
 
+### Android 7.0
+
+GitHub's downloads use certificates from Let's Encrypt, whose root Android trusts only from 7.1.1. On Android 7.0 (API 24) an app can open the release it ships, but downloads fail until it trusts that root for GitHub's downloads. The package holds a configuration that does, which changes nothing for other hosts. If your app takes API 24, name it in your manifest:
+
+```xml
+<application android:networkSecurityConfig="@xml/ocdb_network_security_config">
+```
+
+An app with a configuration of its own can copy the `domain-config` from [that file](places/src/main/res/xml/ocdb_network_security_config.xml) into it.
+
 ## Quickstart
 
 ```kotlin
@@ -64,7 +74,7 @@ The first launch unpacks it to the app's own folder, which takes a few seconds. 
 
 With a copy on the device, `open` answers at once and then checks for a newer release without making you wait, at most once an hour. When there is one, it is swapped in and `onUpdate` hears of it: the same `Places` now answers from the new release, so show it again. With no copy at all, `open` downloads the whole database and waits for it.
 
-An update usually downloads a few kilobytes of changes (a changeset), applies them to a copy of the database and checks the result. When there is no path of changesets from the open release, or they do not apply, it downloads the whole database. The open copy is never written while the app reads it, and stays until the new one has been checked. So an update needs room for a second copy, about 165 MB, for a moment.
+An update usually downloads a few kilobytes of changes (a changeset), applies them to a copy of the database and checks the result. When there is no path of changesets from the open release, or they do not apply, it downloads the whole database. The open copy is never written while the app reads it, and stays until the new one has been checked. So an update needs room for a second copy, about 165 MB, for a moment, and about 190 MB when it downloads the whole database.
 
 Call `places.update()` to check at any time, such as from a daily `WorkManager` job in the app's own process that uses the same `Places`. Once a day is plenty. It never throws, except when its coroutine is cancelled: it answers an `UpdateResult`.
 
@@ -96,7 +106,7 @@ Every screen that shows Open Camping DB data, including a map, a list or a place
 | `rewriteUrl` | none | Changes each data file's url before it is fetched, for example to go through your own server. |
 | `onUpdate` | none | Called on no particular thread each time a check finishes. |
 
-It throws `OpenException`, with a `reason`, when there is no copy and none could be downloaded.
+It throws `OpenException` when there is no copy and none could be downloaded, with a `reason`, or with `isFormatUnsupported` true when the latest release needs a newer version of this package.
 
 ### `Places`
 
@@ -118,7 +128,7 @@ The calls that read places may be made from any thread, and block while they rea
 
 `place.facts` holds what is known. **A fact that is null is not known: never show it as no, and never as safe.** `place.factSources` says where each came from, by its name in the release: show a fact whose source is `FactSource.RULE` as what is usual for that kind of place, not as something anyone reported.
 
-Kinds, sources and other lists may gain values in any release. Each is a class that takes any string (`OpenValue`), so a new one never stops a place from being read, and a `when` over one needs an `else`. A place of a kind you do not know still has a `group` and a `displayName`. The whole record, with anything this version does not know, is JSON in `place.record`.
+Kinds, sources and other lists may gain values in any release. Each is a class that takes any string (`OpenValue`), so a new one never stops a place from being read, and a `when` over one needs an `else`. Give one over `UpdateResult.Status` or `UpdateFailure` an `else` too, as later versions may add to them. A place of a kind you do not know still has a `group` and a `displayName`. The whole record, with anything this version does not know, is JSON in `place.record`.
 
 ## What is checked
 

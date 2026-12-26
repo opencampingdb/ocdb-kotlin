@@ -117,7 +117,7 @@ class FileTests {
             table(2, "missing"), table(3, "numbered"), table(5, "sqlite_master"),
             table(2, "numbered") + bytes(99, 0), // an unknown operation
             table(2, "numbered") + bytes(18, 0, 5, 5), // a null key
-            table(2, "numbered") + bytes(18, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 3, 1, 0xff), // text that is not UTF-8
+            table(1, "x") + bytes(18, 0), bytes('T'.code, 1, 1, 0xff, 0), // a name that is not UTF-8
             table(2, "numbered") + bytes(23, 0, 0, 5, 0, 5), // an update that names no row
             table(2, "numbered") + bytes(18, 0, 3, 0x87, 0xff, 0xff, 0xff, 0x7f), // text longer than the file
         )) {
@@ -126,6 +126,29 @@ class FileTests {
                 assertThrows(Changeset.Malformed::class.java, bad.contentToString()) { Changeset.apply(listOf(file), database) }
                 assertEquals(before, contents(database))
             }
+        }
+    }
+
+    @Test fun keepsTextByteForByte() = test {
+        val folder = folder().file
+        // A byte order mark at the start, which Android drops from text it binds, a zero byte, and a byte that is not UTF-8.
+        val texts = listOf("efbbbf41", "410042", "ff41", "")
+        val insert = File(folder, "insert.bin")
+        val delete = File(folder, "delete.bin")
+        val table = byteArrayOf('T'.code.toByte(), 2, 1, 0) + "words".encodeToByteArray() + 0
+        fun rows(operation: Int) = texts.fold(table) { all, hex ->
+            val text = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val value = byteArrayOf(3, text.size.toByte()) + text
+            all + byteArrayOf(operation.toByte(), 0) + value + value
+        }
+        insert.writeBytes(rows(18))
+        delete.writeBytes(rows(9))
+        memory(listOf("CREATE TABLE words (id TEXT PRIMARY KEY NOT NULL, word TEXT)")) { database ->
+            Changeset.apply(listOf(insert), database)
+            val stored = database.rows("SELECT lower(hex(CAST(id AS BLOB))), lower(hex(CAST(word AS BLOB))), typeof(word) FROM words ORDER BY rowid") { listOf(it.getString(0), it.getString(1), it.getString(2)) }
+            assertEquals(texts.map { listOf(it, it, "text") }, stored)
+            Changeset.apply(listOf(delete), database)
+            assertEquals(0, database.rows("SELECT count(*) FROM words") { it.getInt(0) }.first())
         }
     }
 

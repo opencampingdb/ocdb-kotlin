@@ -1,6 +1,8 @@
 package io.github.opencampingdb.places
 
+import android.database.sqlite.SQLiteDiskIOException
 import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -13,10 +15,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.EOFException
 import java.io.IOException
 import java.util.UUID
+import java.util.zip.ZipException
 
 /**
  * Keeps the folder: opens the newest copy it has and moves it to newer releases.
@@ -97,7 +103,8 @@ internal class Updater(private val store: FileStore, private val settings: Setti
     /** Opens the stored copy or the bundled one, whichever is newer, or downloads one when there is neither. */
     suspend fun open(checksForUpdates: Boolean) {
         try {
-            withContext(Dispatchers.IO) { openNewest(checksForUpdates) }
+            // Waits for the last run of a `Places` that was closed, which may still be ending.
+            withContext(Dispatchers.IO) { folderLock.withLock { openNewest(checksForUpdates) } }
         } catch (error: Throwable) {
             // Also when the caller was cancelled as this ended, and so never gets a `Places` to close.
             close()
@@ -124,6 +131,8 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             if (checksForUpdates && isCheckDue()) share()
             return
         }
+        // First, as what a stopped download left behind may be what fills the disk.
+        tidy()
         val result = run()
         lastUpdate = result
         if (current == null) {
@@ -216,6 +225,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Held while the folder's files are changed. */
+    private val folderLock = synchronized(folderLocks) { folderLocks.getOrPut(store.canonicalPath) { Mutex() } }
+
     /** Guards [running] and what a [Run] holds, and [isClosed]. */
     private val lock = Any()
     private var running: Run? = null
@@ -223,11 +235,6 @@ internal class Updater(private val store: FileStore, private val settings: Setti
 
     /** Checks for a newer release. Calls made while one runs share it, and it stops when all of them are cancelled. */
     suspend fun update(): UpdateResult {
-        while (true) {
-            val stopping = synchronized(lock) { running?.takeIf { it.isStopped } } ?: break
-            // It may take a moment to end, and its answer is not for this call.
-            stopping.result.await()
-        }
         val run = share() ?: return stopped("the places were closed")
         try {
             return run.result.await()
@@ -253,13 +260,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
                     return it
                 }
                 Run().also { run ->
-                    val before = running
                     run.waiting = 1
-                    run.job = scope.launch(start = CoroutineStart.LAZY) {
-                        // Another call can have taken the place of one that was stopped while this one waited.
-                        before?.result?.await()
-                        finish(run, run())
-                    }
+                    // One that was stopped may take a moment to end, and this one waits for it.
+                    run.job = scope.launch(start = CoroutineStart.LAZY) { finish(run, folderLock.withLock { run() }) }
                     running = run
                 }
             }
@@ -320,6 +323,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             } catch (error: CancellationException) {
                 stopped("the update was stopped")
             } catch (error: Exception) {
+                answer(UpdateResult.Status.FAILED, reason = UpdateFailure.PARSE, message = describe(error))
+            } catch (error: OutOfMemoryError) {
+                // Nobody else would catch it, and it would end the app.
                 answer(UpdateResult.Status.FAILED, reason = UpdateFailure.PARSE, message = describe(error))
             }
         // Until an update moves to a newer release, a stored file that did not
@@ -493,6 +499,8 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             try {
                 store.apply(unpacked, file)
             } catch (error: Exception) {
+                // A full disk says nothing about the changesets, and the whole database would need more room.
+                if (error is IOException || error is SQLiteFullException || error is SQLiteDiskIOException) throw Stop(UpdateFailure.STORAGE, describe(error))
                 throw ApplyFailed(describe(error))
             }
             val opened =
@@ -518,6 +526,10 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             "parse $key" -> throw Stop(UpdateFailure.PARSE, "an earlier update found this manifest's database does not hold ${manifest.release.dataVersion}, so it is not downloaded again until the manifest changes")
             "format $key" -> throw Unsupported("an earlier update found this manifest's database is of a format or layout this package does not read, so it is not downloaded again until the manifest changes")
         }
+        // Otherwise every check on a full disk would download it all to find that out.
+        val needed = database.bytes + (database.unpackedBytes ?: 0)
+        val space = store.space()
+        if (space < needed) throw Stop(UpdateFailure.STORAGE, "the database needs $needed bytes and $space are free")
         val file = newDatabaseName()
         try {
             fetch(database, home, file)
@@ -553,7 +565,15 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             val (bytes, sha256) = step(UpdateFailure.STORAGE) { store.check(packed) }
             if (bytes != entry.bytes) throw Stop(UpdateFailure.CHECKSUM, "${entry.file} is $bytes bytes, the manifest says ${entry.bytes}")
             if (sha256 != entry.sha256) throw Stop(UpdateFailure.CHECKSUM, "${entry.file} has SHA-256 $sha256, the manifest says ${entry.sha256}")
-            step(UpdateFailure.GUNZIP) { store.gunzip(packed, name, entry.unpackedBytes) }
+            step(UpdateFailure.STORAGE) {
+                try {
+                    store.gunzip(packed, name, entry.unpackedBytes)
+                } catch (error: ZipException) {
+                    throw Stop(UpdateFailure.GUNZIP, describe(error))
+                } catch (error: EOFException) {
+                    throw Stop(UpdateFailure.GUNZIP, describe(error))
+                }
+            }
         } finally {
             store.remove(packed)
         }
@@ -566,7 +586,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
                 body()
             } catch (error: Exception) {
                 // A downloader's own time limit is a cancellation too, but not of this run.
-                if (currentCoroutineContext().isActive) throw Stop(reason, describe(error))
+                if (currentCoroutineContext().isActive) throw error as? Stop ?: Stop(reason, describe(error))
                 throw Stop(UpdateFailure.NETWORK, "the update was stopped")
             }
         if (!currentCoroutineContext().isActive) throw Stop(UpdateFailure.NETWORK, "the update was stopped")
@@ -641,6 +661,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
     private fun describe(error: Throwable): String = error.message ?: error.toString()
 
     private companion object {
+        /** One lock for each folder, so what a closed `Places` is still ending never overlaps with one opened since. */
+        val folderLocks = HashMap<String, Mutex>()
+
         val DATABASE = Regex("ocdb-[A-Za-z0-9_-]+\\.db")
 
         /** Files the package makes: a database, its journals or a temporary download. */

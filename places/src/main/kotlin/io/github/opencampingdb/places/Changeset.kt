@@ -41,15 +41,24 @@ internal object Changeset {
         }
     }
 
+    /** The most bytes one value may hold: over a thousand times the largest record. */
+    private const val LARGEST = 8 shl 20
+
     private fun quoted(name: String) = "\"${name.replace("\"", "\"\"")}\""
 
     /** A null in a row, as against a value the changeset leaves out. */
     private object Null
 
+    /** Text as its bytes: bound as a string, Android would lose a byte order mark at its start. */
+    private class Text(val bytes: ByteArray)
+
+    /** Where a value is bound. */
+    private fun place(value: Any?) = if (value is Text) "CAST(? AS TEXT)" else "?"
+
     /** A table a changeset changes. */
     private class Table(val name: String, val columns: List<String>, val isKey: List<Boolean>) {
         /** The condition that finds the one row a change was made from, over the columns it gives. */
-        fun matching(given: Iterable<Int>) = given.joinToString(" AND ") { "${quoted(columns[it])} ${if (isKey[it]) "=" else "IS"} ?" }
+        fun matching(old: List<Any?>) = old.indices.filter { old[it] != null }.joinToString(" AND ") { "${quoted(columns[it])} ${if (isKey[it]) "=" else "IS"} ${place(old[it])}" }
     }
 
     private class Applier(private val database: SQLiteDatabase, private val reader: Reader) {
@@ -91,22 +100,21 @@ internal object Changeset {
             val values = reader.values(table.columns.size).map { it ?: throw Malformed("an insert into ${table.name} lacks a value") }
             // SQLite would make up a number for a null INTEGER PRIMARY KEY.
             if (values.indices.any { table.isKey[it] && values[it] === Null }) throw Malformed("an insert into ${table.name} has a null key")
-            change("INSERT INTO ${quoted(table.name)} (${table.columns.joinToString(", ", transform = ::quoted)}) VALUES (${values.joinToString(", ") { "?" }})", values, table)
+            change("INSERT INTO ${quoted(table.name)} (${table.columns.joinToString(", ", transform = ::quoted)}) VALUES (${values.joinToString(", ", transform = ::place)})", values, table)
         }
 
         private fun delete(table: Table) {
             val old = reader.values(table.columns.size).map { it ?: throw Malformed("a delete from ${table.name} lacks a value") }
-            change("DELETE FROM ${quoted(table.name)} WHERE ${table.matching(old.indices)}", old, table)
+            change("DELETE FROM ${quoted(table.name)} WHERE ${table.matching(old)}", old, table)
         }
 
         private fun update(table: Table) {
             val old = reader.values(table.columns.size)
             val new = reader.values(table.columns.size)
-            val given = old.indices.filter { old[it] != null }
             val set = new.indices.filter { new[it] != null }
             if (set.isEmpty() || table.isKey.indices.any { table.isKey[it] && old[it] == null }) throw Malformed("an update of ${table.name} lacks a value")
-            val assignments = set.joinToString(", ") { "${quoted(table.columns[it])} = ?" }
-            change("UPDATE ${quoted(table.name)} SET $assignments WHERE ${table.matching(given)}", set.mapNotNull { new[it] } + given.mapNotNull { old[it] }, table)
+            val assignments = set.joinToString(", ") { "${quoted(table.columns[it])} = ${place(new[it])}" }
+            change("UPDATE ${quoted(table.name)} SET $assignments WHERE ${table.matching(old)}", set.mapNotNull { new[it] } + old.filterNotNull(), table)
         }
 
         private fun change(sql: String, values: List<Any>, table: Table) {
@@ -117,7 +125,7 @@ internal object Changeset {
                 when (value) {
                     is Long -> statement.bindLong(index, value)
                     is Double -> statement.bindDouble(index, value)
-                    is String -> statement.bindString(index, value)
+                    is Text -> statement.bindBlob(index, value.bytes)
                     is ByteArray -> statement.bindBlob(index, value)
                     else -> statement.bindNull(index)
                 }
@@ -163,6 +171,9 @@ internal object Changeset {
             throw Malformed("the changeset has a length out of range")
         }
 
+        /** The length of a value, which is held in memory whole. */
+        private fun valueLength(): Int = length().also { if (it > LARGEST) throw Malformed("the changeset has a value of $it bytes") }
+
         /** A name ending in a zero byte. */
         fun name(): String {
             val bytes = java.io.ByteArrayOutputStream()
@@ -181,18 +192,17 @@ internal object Changeset {
                 0 -> null
                 1 -> reading(8) { input.readLong() }
                 2 -> Double.fromBits(reading(8) { input.readLong() })
-                3 -> text(bytes(length()))
-                4 -> bytes(length())
+                3 -> Text(bytes(valueLength()))
+                4 -> bytes(valueLength())
                 5 -> Null
                 else -> throw Malformed("the changeset has a value of unknown type $type")
             }
 
-        /** Text that is not UTF-8 is refused, as Android could not bind it as it is. */
         private fun text(bytes: ByteArray): String =
             try {
                 Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
             } catch (_: CharacterCodingException) {
-                throw Malformed("the changeset has text that is not UTF-8")
+                throw Malformed("the changeset has a name that is not UTF-8")
             }
     }
 }

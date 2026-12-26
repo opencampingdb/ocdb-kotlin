@@ -38,9 +38,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest Android the package takes, with the oldest SQLite, and a recent one.
         include:
+          # The oldest Android the package takes, with the oldest SQLite.
           - { api: 24, image: default }
+          # The first to turn write-ahead logging on by itself.
+          - { api: 28, image: default }
           - { api: 36, image: google_apis }
     env:
       IMAGE: system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64

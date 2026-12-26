@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.regex.Matcher;
@@ -32,15 +33,17 @@ public class BundleRelease {
     private static final long LAYOUT_VERSION = 3;
 
     // Follows redirects, but never from https to http.
-    private static final HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build();
+    private static final HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30)).build();
 
     public static void main(String[] arguments) throws Exception {
         if (arguments.length != 1) {
             System.err.println("usage: java scripts/BundleRelease.java <folder in the app's assets, such as app/src/main/assets/ocdb>");
             System.exit(2);
         }
-        Path folder = Files.createDirectories(Path.of(arguments[0]));
-        Path temporary = folder.resolve("ocdb.sqlite.download");
+        Path folder = Path.of(arguments[0]);
+        // Not in the app's folder, so what fails its checks is never in reach of a build.
+        Path temporary = Files.createTempFile("ocdb-bundle", ".gz");
+        boolean succeeded = false;
         try {
             byte[] manifest = get(MANIFEST, HttpResponse.BodyHandlers.ofByteArray());
             String json = new String(manifest, StandardCharsets.UTF_8);
@@ -56,21 +59,24 @@ public class BundleRelease {
             check(temporary, database);
 
             // The manifest goes first and comes back last, so a run that stops half way never leaves two that do not match.
+            Files.createDirectories(folder);
             Path target = folder.resolve("manifest.json");
             Files.deleteIfExists(target);
             Files.move(temporary, folder.resolve("ocdb.sqlite.packed"), StandardCopyOption.REPLACE_EXISTING);
             Files.write(target, manifest);
             System.out.println("wrote " + find(json, "\"data_version\"\\s*:\\s*\"([^\"]+)\"") + " to " + folder);
+            succeeded = true;
         } catch (IOException error) {
-            System.err.println("nothing was written: " + error.getMessage());
-            System.exit(1);
+            System.err.println("the release was not written: " + error);
         } finally {
             Files.deleteIfExists(temporary);
         }
+        // Not above, as it would skip the clearing up.
+        if (!succeeded) System.exit(1);
     }
 
     private static <T> T get(URI url, HttpResponse.BodyHandler<T> body) throws IOException, InterruptedException {
-        HttpResponse<T> response = client.send(HttpRequest.newBuilder(url).build(), body);
+        HttpResponse<T> response = client.send(HttpRequest.newBuilder(url).timeout(Duration.ofMinutes(5)).build(), body);
         if (response.statusCode() != 200) throw new IOException(url + ": HTTP " + response.statusCode());
         return response.body();
     }

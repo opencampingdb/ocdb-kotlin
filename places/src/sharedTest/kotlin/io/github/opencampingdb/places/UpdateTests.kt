@@ -1,5 +1,6 @@
 package io.github.opencampingdb.places
 
+import android.database.sqlite.SQLiteFullException
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -254,6 +255,44 @@ class UpdateTests {
         val bundled = launch(folder, first.server, release(3).bundled()).places
         assertEquals(UpdateResult(UpdateResult.Status.OLDER_RELEASE, dataVersion(3)), bundled.update())
         assertEquals(dataVersion(3), launch(folder, first.server).places.dataVersion)
+    }
+
+    @Test fun answersAFullDiskAsStorageAndDownloadsNothingAgain() = test {
+        val first = opened()
+        val next = first.server.publish(release(2, release2Places(), from = listOf(first.release)))
+        first.store.failsUnpack = true
+        assertEquals(UpdateFailure.STORAGE, first.places.update().reason)
+        first.store.failsUnpack = false
+
+        // It says nothing about the changesets, so they are tried again.
+        first.store.failsApply = true
+        first.store.applyError = SQLiteFullException("database or disk is full")
+        assertEquals(UpdateFailure.STORAGE, first.places.update().reason)
+        first.store.failsApply = false
+        first.server.forgetRequests()
+        assertEquals(updated(2), first.places.update())
+        assertEquals(listOf(MANIFEST_URL, next.changesetUrls[0]), first.server.requests)
+
+        // The whole database is not downloaded when there is no room for it.
+        first.server.publish(release(3))
+        first.store.space = 1000
+        first.server.forgetRequests()
+        assertEquals(UpdateFailure.STORAGE, first.places.update().reason)
+        assertEquals(listOf(MANIFEST_URL), first.server.requests)
+        assertEquals(first.folder.expected(), first.folder.files)
+    }
+
+    @Test fun answersRunningOutOfMemory() = test {
+        val first = opened()
+        val greedy = object : ReleaseDownloader {
+            override suspend fun fetch(url: String): ByteArray = throw OutOfMemoryError("too large")
+
+            override suspend fun download(url: String, file: File) = Unit
+        }
+        val places = Places.open({ FileStore(first.folder.file) }, Updater.Settings(null, MANIFEST_URL, null, greedy, null), false)
+        val result = places.update()
+        places.close()
+        assertEquals(UpdateResult(UpdateResult.Status.FAILED, dataVersion(1), UpdateFailure.PARSE, message = "too large"), result)
     }
 
     @Test fun ignoresAReleaseTimeMoreThanADayAhead() = test {
@@ -611,6 +650,43 @@ class UpdateTests {
             waiting.await()
         }
         assertThrows(IllegalStateException::class.java) { first.places.count() }
+        assertEquals(first.folder.expected(), first.folder.files)
+    }
+
+    @Test fun waitsForARunThatIsEndingBeforeItOpensAgain() = test {
+        val first = opened { it.unpackDelay = 300 }
+        val next = first.server.publish(release(2))
+        coroutineScope {
+            launch { first.places.update() }
+            eventually { next.databaseUrl in first.server.requests }
+            delay(50)
+            first.places.close()
+            // Its files are gone by the time this opens, and this takes none away from it.
+            val again = launch(first.folder, first.server).places
+            assertEquals(first.folder.expected(), first.folder.files)
+            assertEquals(dataVersion(1), again.dataVersion)
+            assertEquals(updated(2), again.update())
+        }
+    }
+
+    @Test fun neverRunsTwoAtOnceWhenAQueuedRunIsCancelled() = test {
+        val first = opened { it.unpackDelay = 400 }
+        val next = first.server.publish(release(2))
+        coroutineScope {
+            val one = async { first.places.update() }
+            eventually { next.databaseUrl in first.server.requests }
+            delay(50)
+            one.cancel()
+            val two = async { first.places.update() }
+            delay(50)
+            two.cancel()
+            delay(50)
+            val three = async { first.places.update() }
+            delay(50)
+            // The first is still unpacking, so the third has asked for nothing.
+            assertEquals(1, first.server.requests.count { it == MANIFEST_URL })
+            assertEquals(updated(2), three.await())
+        }
         assertEquals(first.folder.expected(), first.folder.files)
     }
 

@@ -291,6 +291,9 @@ class Server : ReleaseDownloader {
 /** A folder where chosen steps fail. */
 internal class FaultyStore(folder: File) : FileStore(folder) {
     @Volatile var failsApply = false
+    @Volatile var applyError: Exception = Changeset.Malformed("the apply failed")
+    @Volatile var failsUnpack = false
+    @Volatile var space: Long? = null
     @Volatile var failsPointer = false
 
     /** The pointer is written, then the write reports a failure. */
@@ -315,6 +318,7 @@ internal class FaultyStore(folder: File) : FileStore(folder) {
 
     override fun gunzip(from: String, to: String, limit: Long?) {
         Thread.sleep(unpackDelay)
+        if (failsUnpack) throw IOException("no space left on device")
         super.gunzip(from, to, limit)
     }
 
@@ -323,8 +327,10 @@ internal class FaultyStore(folder: File) : FileStore(folder) {
         return super.open(name)
     }
 
+    override fun space(): Long = space ?: super.space()
+
     override fun apply(changesets: List<String>, name: String) {
-        if (failsApply) throw IOException("the apply failed")
+        if (failsApply) throw applyError
         super.apply(changesets, name)
         applied += changesets.size
     }

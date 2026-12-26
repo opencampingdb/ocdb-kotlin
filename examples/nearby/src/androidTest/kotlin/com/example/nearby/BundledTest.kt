@@ -4,7 +4,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.opencampingdb.places.Places
 import io.github.opencampingdb.places.ReleaseInfo
-import io.github.opencampingdb.places.UpdateFailure
 import io.github.opencampingdb.places.UpdateResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -28,8 +27,7 @@ class BundledTest {
             assertEquals(places.count(), read)
 
             val result = places.update()
-            // No network is no fault of the package's.
-            if (result.reason != UpdateFailure.NETWORK) assertTrue("$result", result.status in setOf(UpdateResult.Status.UP_TO_DATE, UpdateResult.Status.UPDATED))
+            assertTrue("$result", result.status in setOf(UpdateResult.Status.UP_TO_DATE, UpdateResult.Status.UPDATED))
         }
         folder.deleteRecursively()
         Unit

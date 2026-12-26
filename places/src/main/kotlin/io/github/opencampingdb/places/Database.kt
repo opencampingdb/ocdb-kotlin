@@ -91,7 +91,7 @@ internal class OpenRelease private constructor(val file: String, val info: Relea
         closeIfDone()
     }
 
-    private fun closeIfDone() =
+    private fun closeIfDone() {
         synchronized(this) {
             if (!isRetired || readers > 0) return
             if (!isClosed) database.close()
@@ -99,6 +99,7 @@ internal class OpenRelease private constructor(val file: String, val info: Relea
             if (removesFile) store.remove(file)
             removesFile = false
         }
+    }
 
     companion object {
         /** Opens a database and reads its release row, refusing a format or layout this package does not read. */

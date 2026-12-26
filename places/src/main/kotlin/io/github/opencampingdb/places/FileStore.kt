@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipException
 
 /**
  * A folder of files the package keeps, each named by a plain file name.
@@ -19,6 +20,9 @@ internal open class FileStore(val folder: File) {
     init {
         if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory) throw IOException("$folder could not be made")
     }
+
+    /** The folder's one path, however it was given. */
+    val canonicalPath: String = folder.canonicalPath
 
     fun path(name: String): File = File(folder, name)
 
@@ -52,6 +56,9 @@ internal open class FileStore(val folder: File) {
         remove(to)
         path(from).inputStream().use { input -> store(to) { input.copyTo(it, CHUNK) } }
     }
+
+    /** Bytes free for the package's files. */
+    open fun space(): Long = folder.usableSpace
 
     fun list(): List<String> = folder.list()?.toList().orEmpty()
 
@@ -95,7 +102,7 @@ internal open class FileStore(val folder: File) {
         store(to) { output ->
             GZIPInputStream(from, CHUNK).eachChunk { chunk, count ->
                 left -= count
-                if (left < 0) throw IOException("the file unpacks to more than it should")
+                if (left < 0) throw ZipException("the file unpacks to more than it should")
                 output.write(chunk, 0, count)
             }
         }
