@@ -439,6 +439,18 @@ class OrderTests {
         }
     }
 
+    @Test fun aPhotoLookedUpWhileTheRequestToEraseCouldNotGoIsErased() = runTest {
+        val photos = photos()
+        status = NewPlaceStatus.Sent(PLACE)
+        service.isOffline = true
+        val gate = CompletableDeferred<Unit>().also { looking = it }
+        val sending = async(start = CoroutineStart.UNDISPATCHED) { photos.send(PhotoFiles(jpeg, jpeg), PlaceTarget.New("new"), CONTRIBUTOR, consent = true, key = "one") }
+        assertEquals(SubmitResult.Queued, photos.erasePhotos(CONTRIBUTOR, consent = true))
+        gate.complete(Unit)
+        // Not offline, as the app would send it again, after the request.
+        assertEquals(PhotoResult.Rejected(0, "erased"), sending.await())
+    }
+
     @Test fun erasedPhotosAreToldWhenTheRequestCannotBeSaved() = runTest {
         val photos = photos()
         photos.wait("one")

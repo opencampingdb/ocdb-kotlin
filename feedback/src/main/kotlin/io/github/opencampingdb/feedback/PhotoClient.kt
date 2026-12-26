@@ -244,6 +244,8 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
 
     /** @param erasures how many requests to erase the contributor's photos there were when the app sent this one. */
     private suspend fun upload(files: PhotoFiles, details: Json.Obj, problems: List<String>, place: String, contributor: String, erasures: Int): PhotoResult {
+        // First, as an app sends one answered offline again, and that one would follow the request.
+        if (intake.erasures(contributor) != erasures) return ERASED
         if (intake.isErasureQueued(contributor)) {
             try {
                 // To its end even when the app cancels this call, as the flush tells the app what became of its items.
