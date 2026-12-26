@@ -373,7 +373,6 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             } catch (_: IOException) {
                 // Without it the next opening checks again, which is harmless.
             }
-            current?.takeIf { it.isDamaged }?.let { writeDamage(it.file + Key.TRIED) }
         }
         return result
     }
@@ -384,6 +383,8 @@ internal class Updater(private val store: FileStore, private val settings: Setti
     private suspend fun check(): UpdateResult {
         val text = step(UpdateFailure.NETWORK) { detached { settings.downloader.fetch(settings.manifestUrl) } }.decodeToString()
         hasFetchedManifest = true
+        // Before the try, as the next launch may open this copy again even when its replacement worked but could not be named.
+        current?.takeIf { it.isDamaged }?.let { writeDamage(it.file + Key.TRIED) }
         val manifest =
             try {
                 Manifest.parse(text)
@@ -565,7 +566,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         // What this package reads goes in the remembered failure too, so an upgrade that reads more tries again.
         val key = "$attempt ${Places.SUPPORTED_FORMAT_VERSION} ${settings.layouts.joinToString(",")}"
         when (recall(Key.DATABASE_FAILED)) {
-            "parse $key" -> throw Stop(UpdateFailure.PARSE, "an earlier update found this manifest's database does not hold ${manifest.release.dataVersion}, so it is not downloaded again until the manifest changes")
+            "parse $key" -> throw Stop(UpdateFailure.PARSE, "an earlier update found this manifest's database is damaged or does not hold ${manifest.release.dataVersion}, so it is not downloaded again until the manifest changes")
             "format $key" -> throw Unsupported("an earlier update found this manifest's database is of a format or layout this package does not read, so it is not downloaded again until the manifest changes")
         }
         // Otherwise every check on a full disk would download it all to find that out.
@@ -607,7 +608,10 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         try {
             store.checkPages(file)
         } catch (error: SQLiteDatabaseCorruptException) {
-            throw ReleaseError(ReleaseError.Problem.PARSE, "the downloaded database is damaged: ${describe(error)}")
+            val message = "the downloaded database is damaged: ${describe(error)}"
+            // It may have been damaged on this disk, so with no sound copy to read meanwhile the next check tries again.
+            if (current?.isDamaged != false) throw Stop(UpdateFailure.PARSE, message)
+            throw ReleaseError(ReleaseError.Problem.PARSE, message)
         }
     }
 

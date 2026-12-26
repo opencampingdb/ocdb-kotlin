@@ -376,7 +376,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
          *   Defaults to one of its own under [Context.getNoBackupFilesDir], which the system never clears or backs up.
          * @param bundled A release shipped inside the app, so the first launch works with no network.
          * @param checksForUpdates Whether to check for a newer release when
-         *   there is already a copy, at most once an hour ([CHECK_INTERVAL_MS]), or a day after one that found the disk full.
+         *   there is already a copy, at most once an hour ([CHECK_INTERVAL_MS]), or a day after one that found the disk full or could not store its release.
          *   With false, nothing is fetched unless there is no copy at all, and you call [update] when you choose.
          * @param downloadsWhenMissing Whether to download the latest release
          *   when there is no copy at all. With false, `open` throws an

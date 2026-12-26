@@ -293,17 +293,44 @@ class UpdateTests {
         val bundled = launch(copy.folder, copy.server, bundled = BundledRelease({ manifest.byteInputStream() }, { bytes.inputStream() })).places
         assertEquals(ReleaseInfo.Source.STORAGE, bundled.info.source)
 
-        // As published, release 1 is damaged, and is what its manifest describes.
-        val packed = gzip(bytes)
-        copy.release.manifest.getJSONObject("database").put("bytes", packed.size).put("sha256", sha256(packed))
-        copy.server.publish(copy.release)
-        copy.server.serve(copy.release.databaseUrl, packed)
-        for (expected in listOf(listOf(MANIFEST_URL, copy.release.databaseUrl), listOf(MANIFEST_URL))) {
-            copy.server.forgetRequests()
-            assertEquals(UpdateFailure.PARSE, bundled.update().reason)
-            assertEquals(expected, copy.server.requests)
-        }
         assertEquals(1, copy.folder.databases.size)
+
+        // As published, release 2 is damaged, and is what its manifest describes.
+        val next = release(2, copy.places)
+        val whole = next.database.readBytes()
+        val packed = gzip(whole.copyOf().also { it.fill(0, whole.size / 2 / 4096 * 4096, whole.size / 2 / 4096 * 4096 + 80 * 1024) })
+        next.manifest.getJSONObject("database").put("bytes", packed.size).put("sha256", sha256(packed))
+        val first = opened()
+        first.server.publish(next)
+        first.server.serve(next.databaseUrl, packed)
+        for (expected in listOf(listOf(MANIFEST_URL, next.databaseUrl), listOf(MANIFEST_URL))) {
+            first.server.forgetRequests()
+            assertEquals(UpdateFailure.PARSE, first.places.update().reason)
+            assertEquals(expected, first.server.requests)
+        }
+        assertEquals(8, first.places.count())
+        assertEquals(1, first.folder.databases.size)
+
+        // With no sound copy it is tried again, as the file may have been damaged on this device.
+        val empty = folder()
+        repeat(2) {
+            first.server.forgetRequests()
+            openFailure(empty, first.server)
+            assertEquals(listOf(MANIFEST_URL, next.databaseUrl), first.server.requests)
+        }
+    }
+
+    @Test fun downloadsOnceNotAtEachLaunchWhenTheReplacementCannotBeNamed() = test {
+        val copy = damaged()
+        launch(copy.folder, copy.server).places.use { places -> assertThrows(PlacesException::class.java) { places.all() } }
+        copy.server.forgetRequests()
+        repeat(3) {
+            val places = launch(copy.folder, copy.server, checks = true) { it.failsPointer = true }.places
+            if (it == 0) eventually { places.lastUpdate?.stored == false }
+            delay(30)
+            places.close()
+        }
+        assertEquals(listOf(MANIFEST_URL, copy.release.databaseUrl), copy.server.requests)
     }
 
     @Test fun neverCarriesDamageNoReadHasFoundIntoTheNextRelease() = test {
