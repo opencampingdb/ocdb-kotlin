@@ -391,10 +391,13 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
 
     // Sending the queue
 
-    /** Sends the due items in order, in batches, until one has to be tried again. */
-    suspend fun flush(ignoresBackoff: Boolean = false): FlushResult {
+    /**
+     * Sends the due items in order, in batches, until one has to be tried again.
+     * `onlyErasureOf` sends that contributor's request to erase their photos and nothing else, so no other item is in its way.
+     */
+    suspend fun flush(ignoresBackoff: Boolean = false, onlyErasureOf: String? = null): FlushResult {
         try {
-            return flushes.withLock { flushQueue(ignoresBackoff) }
+            return flushes.withLock { flushQueue(ignoresBackoff, onlyErasureOf) }
         } finally {
             tellRefusals()
             tellAnswers()
@@ -405,7 +408,7 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
     private val sending = HashSet<String>()
 
     /** A flush as it goes, by the items' keys, as other calls change the queue while a request is under way. */
-    private class Flush(val start: Double, val ignoresBackoff: Boolean) {
+    private class Flush(val start: Double, val ignoresBackoff: Boolean, val onlyErasureOf: String?) {
         val done = HashSet<String>()
         val tried = HashSet<String>()
 
@@ -419,8 +422,8 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         var isStopped = false
     }
 
-    private suspend fun flushQueue(ignoresBackoff: Boolean): FlushResult {
-        val flush = Flush(now, ignoresBackoff)
+    private suspend fun flushQueue(ignoresBackoff: Boolean, onlyErasureOf: String?): FlushResult {
+        val flush = Flush(now, ignoresBackoff, onlyErasureOf)
         try {
             serial { mendTimes(flush.start) }
             while (true) {
@@ -457,6 +460,8 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
             } else if (erasure != null && item.contributor != null && queue.drop(i + 1).any { it.type == erasure && it.contributor == item.contributor }) {
                 // Sent after the request to erase them, it would be a new review or vote.
                 unsent = Answer.Outcome.Dropped
+            } else if (flush.onlyErasureOf != null && (item.type != "photo_erasure" || item.contributor != flush.onlyErasureOf)) {
+                continue
             } else if (erasure != null && (erasure to item.contributor) in flush.erasing) {
                 // Sent after the request, it goes in a later flush: the intake erases what it receives in the same second.
                 item.placeId(places)?.let { held += it }

@@ -246,7 +246,8 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
     private suspend fun upload(files: PhotoFiles, details: Json.Obj, problems: List<String>, place: String, contributor: String, erasures: Int): PhotoResult {
         if (intake.isErasureQueued(contributor)) {
             try {
-                intake.flush(ignoresBackoff = true)
+                // To its end even when the app cancels this call, as the flush tells the app what became of its items.
+                intake.run { intake.flush(ignoresBackoff = true, onlyErasureOf = contributor) }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

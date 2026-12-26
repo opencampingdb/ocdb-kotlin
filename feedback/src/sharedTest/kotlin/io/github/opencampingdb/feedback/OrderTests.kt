@@ -4,7 +4,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.opencampingdb.places.Location
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -224,8 +226,8 @@ class OrderTests {
     private val settled = CopyOnWriteArrayList<PhotoSettled>()
     private val outcomes get() = settled.map { it.outcome::class.java.simpleName }
 
-    private fun photos() = PhotoClient(
-        options(),
+    private fun photos(maxBatchSize: Int = 50) = PhotoClient(
+        options(maxBatchSize),
         object : NewPlacePhotos {
             override suspend fun status(ref: String): NewPlaceStatus {
                 looking?.await()
@@ -383,6 +385,41 @@ class OrderTests {
         photos.flush()
         assertEquals(listOf("photo_erasure", "photo", "photo"), service.arrived)
         assertEquals(listOf("Sent"), outcomes)
+    }
+
+    @Test fun aRequestToEraseGoesPastAnItemThatAlwaysFails() = runTest {
+        val photos = photos(maxBatchSize = 1)
+        suspend fun vote(contributor: String) = photos.vote(PhotoVote.HELPFUL, PhotoTarget.Photo("pho_01JBXK3M8Q4R5S6T7V8W9X0YZA"), PLACE, contributor, consent = true)
+        service.fails = "photo_vote helpful"
+        vote(ANOTHER)
+        service.isOffline = true
+        vote(CONTRIBUTOR)
+        photos.erasePhotos(CONTRIBUTOR, consent = true)
+        service.isOffline = false
+        clock += HOUR
+        val tries = service.tries
+        assertTrue(photos.send(PhotoFiles(jpeg, jpeg), PlaceTarget.Id(PLACE), CONTRIBUTOR, consent = true) is PhotoResult.Sent)
+        assertEquals(listOf("photo_erasure", "photo"), service.arrived)
+        assertEquals(tries, service.tries)
+        // The vote from before the request is dropped by it, and the other stays.
+        assertEquals(1, photos.pending())
+    }
+
+    /** The app hears what became of its items even when the call that sent them is cancelled. */
+    @Test fun aCancelledPhotoStillTellsWhatItsFlushSettled() = runTest {
+        for (wait in 0L..20L) {
+            val photos = photos()
+            answers.clear()
+            service.isOffline = true
+            photos.erasePhotos(CONTRIBUTOR, consent = true, ref = "erase")
+            service.isOffline = false
+            clock += HOUR
+            val sending = async { photos.send(PhotoFiles(jpeg, jpeg), PlaceTarget.Id(PLACE), CONTRIBUTOR, consent = true) }
+            withContext(Dispatchers.IO) { Thread.sleep(0, (wait * 40_000).toInt()) }
+            sending.cancel()
+            photos.flush(ignoringBackoff = true)
+            waitUntil { answers.any { it.ref == "erase" } }
+        }
     }
 
     @Test fun aPhotoIsNotSentWhenItsPlaceWasBeingLookedUpAsTheRequestToEraseCame() = runTest {
