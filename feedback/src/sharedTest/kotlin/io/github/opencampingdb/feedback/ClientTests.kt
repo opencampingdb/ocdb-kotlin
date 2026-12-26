@@ -223,10 +223,9 @@ class ClientTests {
         intake.release.complete(Unit)
         assertTrue(first.await() is SubmitResult.Sent)
         waitUntil { heard.size == 3 }
-        // The flushes of "a" and "c" can tell of them at the same moment.
-        assertEquals(listOf("a", "b", "c"), heard.map { it.ref }.sortedBy { it })
-        assertEquals("b", heard[0].ref)
-        assertEquals(Answer.Outcome.Dropped, heard[0].outcome)
+        // Two calls can tell of them at the same moment, in either order.
+        assertEquals(setOf("a", "b", "c"), heard.mapTo(HashSet()) { it.ref })
+        assertEquals(Answer.Outcome.Dropped, heard.single { it.ref == "b" }.outcome)
         assertEquals(2, intake.count.get())
         assertTrue(storage.refs.isEmpty())
     }
@@ -434,9 +433,24 @@ class PhotoTests {
         val damaged = full.copyOf(scan) + byteArrayOf(0) + exif + full.drop(scan)
         assertTrue("GPS" in Jpeg.withoutMetadata(damaged).decodeToString())
         val intake = Intakes()
-        val error = assertThrown<FeedbackException.Invalid> { PhotoClient(options(intake)).send(PhotoFiles(damaged, photoFiles.thumbnail), PlaceTarget.Id(PLACE), CONTRIBUTOR, consent = true) }
-        assertEquals(listOf("full is damaged: decode it and encode it again"), error.problems)
+        val photos = PhotoClient(options(intake), New({ NewPlaceStatus.Waiting }))
+        for (place in listOf(PlaceTarget.Id(PLACE), PlaceTarget.New("draft"))) {
+            val error = assertThrown<FeedbackException.Invalid> { photos.send(PhotoFiles(damaged, damaged), place, CONTRIBUTOR, consent = true, key = "one") }
+            assertEquals(listOf("full", "thumb").map { "$it is damaged: decode it and encode it again" }, error.problems)
+        }
+        assertTrue(photos.waitingPhotoKeys().isEmpty())
         assertTrue(intake.requests.isEmpty())
+    }
+
+    @Test fun aPhotoThatCannotBeReadYetStays() = runTest {
+        var isSent = false
+        val new = New({ if (isSent) throw OutOfMemoryError() else NewPlaceStatus.Waiting })
+        val photos = PhotoClient(options(Intakes()), new)
+        photos.send(photoFiles, PlaceTarget.New("draft"), CONTRIBUTOR, consent = true, key = "one")
+        isSent = true
+        photos.flush()
+        assertEquals(listOf("one"), photos.waitingPhotoKeys())
+        assertTrue(new.settled.isEmpty())
     }
 
     @Test fun callsForAPassShareOneRequest() = runTest {

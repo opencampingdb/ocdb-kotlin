@@ -59,7 +59,8 @@ public class HttpTransport : FeedbackTransport {
             for ((name, value) in request.headers) connection.setRequestProperty(name, value)
             coroutineScope {
                 // A blocked read or write does not notice that it was cancelled, but fails once its connection goes.
-                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                // Not on the IO threads, which may all be blocked.
+                val watcher = launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) {
                     try {
                         awaitCancellation()
                     } finally {
@@ -79,7 +80,7 @@ public class HttpTransport : FeedbackTransport {
                     val status = connection.responseCode
                     if (status < 0) throw IOException("the answer is not HTTP")
                     FeedbackResponse(status, answer(connection, status), connection.getHeaderField("Retry-After"))
-                } catch (error: IOException) {
+                } catch (error: Exception) {
                     connection.disconnect()
                     // A request stopped by the watcher was cancelled, and did not fail.
                     ensureActive()

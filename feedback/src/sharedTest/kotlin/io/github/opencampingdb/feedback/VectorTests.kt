@@ -105,8 +105,8 @@ class VectorTests {
     @Test fun aHiddenCharacterDoesNotHideAHost() {
         fun problem(link: String) = FeedbackLinks.contactProblem(FactName.WEBSITE, FactValue.Text(link))
         for (host in listOf("bit.ly.", "bit\ufe0f.ly", "bit\u034f.ly", "bit\u2064.ly", "bit.ly\udb40\udd01")) assertEquals(host, "must not be a link shortener", problem("https://$host/x"))
-        for (host in listOf("bit\u3164.ly", "bit\uffa0.ly", "\u2ff0.com", "\u2024com.x", "a\u200db.com")) assertEquals(host, "must be an https address on a public website", problem("https://$host/x"))
-        assertEquals(null, problem("https://\u0915\u094d\u200d\u0937.com"))
+        for (host in listOf("bit\u3164.ly", "bit\uffa0.ly", "\u2ff0.com", "\u2024com.x", "bit\ufe12ly.com", "\u05d0bit.ly", "bit\ufffd.ly", "a\u200db.com")) assertEquals(host, "must be an https address on a public website", problem("https://$host/x"))
+        for (host in listOf("\u0915\u094d\u200d\u0937.com", "\u05d0\u05d11.com")) assertEquals(host, null, problem("https://$host"))
         assertEquals(null, FeedbackLinks.contactProblem(FactName.FACEBOOK, FactValue.Text("https://www.facebook.com./x")))
     }
 

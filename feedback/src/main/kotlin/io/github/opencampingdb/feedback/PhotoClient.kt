@@ -157,7 +157,7 @@ internal class WaitingPhoto(val key: String, val newPlace: String, val contribut
  * [status] and [load] run during a `flush`, so neither may wait for another of the same [PhotoClient]. [onSettled] may.
  */
 public interface NewPlacePhotos {
-    /** Where a new place stands: [FeedbackClient.newPlace]. */
+    /** Where a new place stands: [FeedbackClient.newPlace]. When it throws, the photo stays for a later `flush`. */
     public suspend fun status(ref: String): NewPlaceStatus
 
     /** The files the app kept under a key, or null when it no longer has them. When it throws, the photo stays for a later `flush`. */
@@ -215,6 +215,8 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
             NewPlaceStatus.Unknown -> throw FeedbackException.Invalid(listOf("no new_place report with the ref $ref is queued or was sent"))
             NewPlaceStatus.Waiting -> Unit
         }
+        // Said now, while the app still has the photo open and can put it right.
+        clean(files).third.let { if (it.isNotEmpty()) throw FeedbackException.Invalid(it) }
         val photo = WaitingPhoto(key, ref, contributor, intake.now, details.json)
         intake.serial {
             val photos = intake.waitingPhotos()
@@ -226,18 +228,26 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
     private suspend fun upload(files: PhotoFiles, details: Json.Obj, problems: List<String>, place: String, contributor: String): PhotoResult =
         answer(files, details, problems, place, contributor).also { intake.tellRefusals() }
 
+    /** The files without their metadata, and why they cannot be sent. */
+    private suspend fun clean(files: PhotoFiles): Triple<ByteArray, ByteArray, List<String>> = withContext(Dispatchers.Default) {
+        val problems = ArrayList<String>()
+        fun clean(name: String, file: ByteArray, most: Int): ByteArray {
+            val clean = Jpeg.withoutMetadata(file)
+            if (!Jpeg.isJpeg(clean)) {
+                problems += "$name is not a JPEG"
+            } else if (Jpeg.metadata(clean).isNotEmpty()) {
+                // What is left of a damaged file can still say where it was taken.
+                problems += "$name is damaged: decode it and encode it again"
+            }
+            if (clean.size > most) problems += "$name is over $most bytes"
+            return clean
+        }
+        Triple(clean("full", files.full, Validation.MAX_PHOTO_BYTES), clean("thumb", files.thumbnail, Validation.MAX_THUMBNAIL_BYTES), problems)
+    }
+
     private suspend fun answer(files: PhotoFiles, details: Json.Obj, problems: List<String>, place: String, contributor: String): PhotoResult {
-        val (full, thumbnail) = withContext(Dispatchers.Default) { Jpeg.withoutMetadata(files.full) to Jpeg.withoutMetadata(files.thumbnail) }
-        val found = ArrayList<String>()
-        if (!Jpeg.isJpeg(full)) found += "full is not a JPEG"
-        if (!Jpeg.isJpeg(thumbnail)) found += "thumb is not a JPEG"
-        // What is left of a damaged file can still say where it was taken.
-        if (found.isEmpty() && Jpeg.metadata(full).isNotEmpty()) found += "full is damaged: decode it and encode it again"
-        if (found.isEmpty() && Jpeg.metadata(thumbnail).isNotEmpty()) found += "thumb is damaged: decode it and encode it again"
-        if (full.size > Validation.MAX_PHOTO_BYTES) found += "full is over ${Validation.MAX_PHOTO_BYTES} bytes"
-        if (thumbnail.size > Validation.MAX_THUMBNAIL_BYTES) found += "thumb is over ${Validation.MAX_THUMBNAIL_BYTES} bytes"
-        found += problems
-        if (found.isNotEmpty()) throw FeedbackException.Invalid(found)
+        val (full, thumbnail, found) = clean(files)
+        if (found.isNotEmpty() || problems.isNotEmpty()) throw FeedbackException.Invalid(found + problems)
 
         val fullHash = sha256(full)
         val thumbnailHash = sha256(thumbnail)
@@ -287,14 +297,17 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
     private suspend fun outcome(photo: WaitingPhoto): PhotoSettled.Outcome? {
         if (intake.now - photo.queuedAt > intake.options.maxQueueAge.inWholeMilliseconds) return PhotoSettled.Outcome.Expired
         val newPlaces = newPlaces ?: return null
-        val place = when (val status = withContext(Dispatchers.IO) { newPlaces.status(photo.newPlace) }) {
-            is NewPlaceStatus.Sent -> status.place
-            NewPlaceStatus.Waiting -> return null
-            NewPlaceStatus.Dropped, NewPlaceStatus.Unknown -> return PhotoSettled.Outcome.NewPlaceDropped
-        }
-        val files = try {
-            withContext(Dispatchers.IO) { newPlaces.load(photo.key) } ?: return PhotoSettled.Outcome.FilesMissing
-        } catch (_: Exception) {
+        val place: String
+        val files: PhotoFiles
+        try {
+            place = when (val status = withContext(Dispatchers.IO) { newPlaces.status(photo.newPlace) }) {
+                is NewPlaceStatus.Sent -> status.place
+                NewPlaceStatus.Waiting -> return null
+                NewPlaceStatus.Dropped, NewPlaceStatus.Unknown -> return PhotoSettled.Outcome.NewPlaceDropped
+            }
+            files = withContext(Dispatchers.IO) { newPlaces.load(photo.key) } ?: return PhotoSettled.Outcome.FilesMissing
+        } catch (_: Throwable) {
+            // An Error too, such as a file too large for the memory left.
             return null
         }
         val result = try {

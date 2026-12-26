@@ -82,7 +82,7 @@ internal class WebAddress private constructor(
                 when {
                     isIgnored(code) -> Unit
                     code == 0x3002 || code == 0xff0e || code == 0xff61 -> kept.append('.')
-                    code >= 0x2000 && '.' in Normalizer.normalize(String(Character.toChars(code)), Normalizer.Form.NFKC) -> return null
+                    code >= 0x2000 && Normalizer.normalize(String(Character.toChars(code)), Normalizer.Form.NFKC).any { it == '.' || it == '\u3002' } -> return null
                     else -> kept.appendCodePoint(code)
                 }
             }
@@ -92,8 +92,10 @@ internal class WebAddress private constructor(
         private val MARKS = setOf(Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK)
         private val VIRAMAS = setOf(0x094d, 0x09cd, 0x0a4d, 0x0acd, 0x0b4d, 0x0bcd, 0x0c4d, 0x0ccd, 0x0d4d, 0x0dca)
 
-        /** Letters that show as nothing, after [mapped]. */
-        private val BLANKS = setOf(0x115f, 0x1160)
+        /** Characters that show as nothing, after [mapped], and the one that stands for text that could not be read. */
+        private val BLANKS = setOf(0x115f, 0x1160, 0x17b4, 0x17b5, 0xfffd)
+        private val RIGHT_TO_LEFT =
+            setOf(Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC, Character.DIRECTIONALITY_ARABIC_NUMBER)
         private val MEANINGLESS = setOf(
             Character.CONTROL, Character.FORMAT, Character.UNASSIGNED, Character.PRIVATE_USE, Character.SURROGATE,
             Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR, Character.SPACE_SEPARATOR,
@@ -104,6 +106,9 @@ internal class WebAddress private constructor(
             val codes = codePoints(label)
             val kinds = codes.map { Character.getType(it).toByte() }
             if (kinds.firstOrNull() in MARKS) return false
+            // One label is not written in both directions.
+            val directions = codes.map { Character.getDirectionality(it) }
+            if (Character.DIRECTIONALITY_LEFT_TO_RIGHT in directions && directions.any { it in RIGHT_TO_LEFT }) return false
             return codes.indices.all { i ->
                 // Joins the letters of some Indian scripts, after the sign that takes a letter's vowel away.
                 val isJoiner = codes[i] == 0x200c || codes[i] == 0x200d
