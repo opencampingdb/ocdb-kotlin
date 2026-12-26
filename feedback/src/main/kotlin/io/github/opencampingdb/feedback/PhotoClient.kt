@@ -99,6 +99,9 @@ public data class PhotoSettled(
 
         /** It waited longer than [FeedbackOptions.maxQueueAge]. */
         public data object Expired : Outcome
+
+        /** [PhotoClient.erasePhotos] was called for its contributor before it went. */
+        public data object Erased : Outcome
     }
 }
 
@@ -142,6 +145,9 @@ public enum class PhotoVote(public val value: String) {
 internal class WaitingPhoto(val key: String, val newPlace: String, val contributor: String, val queuedAt: Double, val details: Json.Obj) {
     val json: Json
         get() = Json.Obj(obj("key" to key.json, "newPlace" to newPlace.json, "contributor" to contributor.json, "queuedAt" to Json.Num(queuedAt)).fields + details.fields)
+
+    /** As it is stored. */
+    val entry: String by lazy { json.written }
 
     companion object {
         fun read(json: Json): WaitingPhoto? =
@@ -205,7 +211,11 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
         if (!Intake.isRef(ref)) problems += "place.newPlace must be the ref of a new_place report, 1 to ${Intake.MAX_REF_LENGTH} characters"
         if (key?.length !in 1..200) problems += "key must be the app's own key for the files, 1 to 200 characters, for a new place"
         problems += details.focusProblems
-        if (contributor.isEmpty()) problems += "contributor is required for photos"
+        if (contributor.isEmpty()) {
+            problems += "contributor is required for photos"
+        } else if (!Validation.isContributor(contributor)) {
+            problems += "contributor must be 16 to 128 characters of letters, digits, _ and -"
+        }
         problems += details.problems(intake.options.now())
         if (problems.isNotEmpty() || key == null) throw FeedbackException.Invalid(problems)
         val newPlaces = newPlaces ?: throw FeedbackException.Options("photos of a new place need the photo client's newPlaces")
@@ -226,7 +236,7 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
     }
 
     private suspend fun upload(files: PhotoFiles, details: Json.Obj, problems: List<String>, place: String, contributor: String): PhotoResult =
-        answer(files, details, problems, place, contributor).also { intake.tellRefusals() }
+        intake.uploading(contributor) { answer(files, details, problems, place, contributor) }.also { intake.tellRefusals() }
 
     /** The files without their metadata, and why they cannot be sent. */
     private suspend fun clean(files: PhotoFiles): Triple<ByteArray, ByteArray, List<String>> = withContext(Dispatchers.Default) {
@@ -283,16 +293,27 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
 
     /** Uploads the waiting photos whose new place now has an id. One that cannot go now stays, without holding up the rest. */
     private suspend fun uploadWaiting() {
-        val done = HashSet<String>()
         try {
             for (photo in intake.serial { intake.waitingPhotos() }) {
                 val outcome = outcome(photo) ?: continue
-                done += photo.key
-                settled += PhotoSettled(photo.key, photo.newPlace, outcome)
+                intake.serial {
+                    // One erased meanwhile has been told as such.
+                    if (intake.isWaiting(photo)) {
+                        settled += PhotoSettled(photo.key, photo.newPlace, outcome)
+                        intake.settle(photo)
+                    }
+                }
             }
         } finally {
             // What is settled is taken off even when a later photo throws, so the app is told of each once.
-            if (done.isNotEmpty()) intake.serial { intake.writeWaitingPhotos(intake.waitingPhotos().filter { it.key !in done }) }
+            if (intake.hasSettledPhotos) intake.serial { intake.writeWaitingPhotos(intake.waitingPhotos()) }
+        }
+    }
+
+    private suspend fun tellSettled() {
+        while (true) {
+            val photo = settled.removeFirstOrNull() ?: break
+            newPlaces?.let { intake.tell { it.onSettled(photo) } }
         }
     }
 
@@ -314,17 +335,22 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
             return null
         }
         val result = try {
-            answer(files, photo.details, emptyList(), place, photo.contributor)
+            intake.uploading(photo.contributor) {
+                // Asked once the upload counts as under way, so a request to erase it either takes it off first or follows it.
+                if (intake.serial { intake.isWaiting(photo) }) answer(files, photo.details, emptyList(), place, photo.contributor) else null
+            }
         } catch (_: FeedbackException.Invalid) {
             return PhotoSettled.Outcome.InvalidFiles
         }
         return when (result) {
             is PhotoResult.Sent -> PhotoSettled.Outcome.Sent(result.id, place)
             is PhotoResult.Rejected -> {
-                val isPassing = result.httpStatus == 429 || result.httpStatus == 408 || result.httpStatus >= 500 || result.error?.startsWith("attestation") == true
+                val isPassing = result.httpStatus == 429 || result.httpStatus == 408 || result.httpStatus >= 500 || result.error?.startsWith("attestation") == true ||
+                    // A page that is not the service's own, such as a firewall's or a redirect, says nothing about the photo.
+                    result.error == null
                 if (isPassing) null else PhotoSettled.Outcome.Rejected(result.httpStatus, result.error)
             }
-            PhotoResult.Offline, PhotoResult.Waiting, is PhotoResult.UpdateRequired -> null
+            PhotoResult.Offline, PhotoResult.Waiting, is PhotoResult.UpdateRequired, null -> null
         }
     }
 
@@ -384,9 +410,22 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
     public suspend fun removePhoto(photo: String, of: String, contributor: String, consent: Boolean, contributorProof: String? = null, ref: String? = null): SubmitResult =
         submit("photo_removal", of, obj("photo" to photo.json), contributor, contributorProof, consent, ref)
 
-    /** Asks for every photo from the contributor to be removed. Call it before deleting their account. */
-    public suspend fun erasePhotos(contributor: String, consent: Boolean, contributorProof: String? = null, ref: String? = null): SubmitResult =
-        submit("photo_erasure", null, null, contributor, contributorProof, consent, ref)
+    /**
+     * Asks for every photo from the contributor to be removed. Call it before deleting their account.
+     * Their photos still waiting for a new place are never sent: [NewPlacePhotos.onSettled] hears of each as [PhotoSettled.Outcome.Erased].
+     * While one of their photos is uploading, the request is saved and goes once that is over: the answer is then [SubmitResult.Queued].
+     */
+    public suspend fun erasePhotos(contributor: String, consent: Boolean, contributorProof: String? = null, ref: String? = null): SubmitResult {
+        val result = submit("photo_erasure", null, null, contributor, contributorProof, consent, ref) {
+            val (erased, kept) = intake.waitingPhotos().partition { it.contributor == contributor }
+            if (erased.isNotEmpty()) {
+                intake.writeWaitingPhotos(kept)
+                erased.mapTo(settled) { PhotoSettled(it.key, it.newPlace, PhotoSettled.Outcome.Erased) }
+            }
+        }
+        intake.run { tellSettled() }
+        return result
+    }
 
     /** Sets the place's hero photo for its verified owner, with the token from their approved claim, or clears it with null. Sent at once. */
     public suspend fun setHeroPhoto(photo: PhotoTarget?, of: String, token: String, consent: Boolean): String {
@@ -395,9 +434,18 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
         return intake.runWhileWanted { intake.sendNow(body, "photo_hero") }["id"].text.orEmpty()
     }
 
-    private suspend fun submit(type: String, place: String?, body: Json?, contributor: String?, proof: String?, consent: Boolean, ref: String?): SubmitResult {
+    private suspend fun submit(
+        type: String,
+        place: String?,
+        body: Json?,
+        contributor: String?,
+        proof: String?,
+        consent: Boolean,
+        ref: String?,
+        alongside: suspend () -> Unit = { },
+    ): SubmitResult {
         val input = obj("place" to (place.json ?: Json.Null), type to body, "contributor" to contributor.json, "contributor_proof" to proof.json)
-        return intake.run { intake.submit(listOf(Intake.Call(input, ref, consent)), type, waits = true) }.first()
+        return intake.run { intake.submit(listOf(Intake.Call(input, ref, consent)), type, waits = true, alongside) }.first()
     }
 
     // The queue
@@ -418,10 +466,7 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
         uploads.join()
         // Told once the uploads are over, so the app may flush again.
         intake.tellRefusals()
-        while (true) {
-            val photo = settled.removeFirstOrNull() ?: break
-            newPlaces?.let { intake.tell { it.onSettled(photo) } }
-        }
+        tellSettled()
         uploads.await()
         result
     }

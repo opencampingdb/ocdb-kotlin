@@ -113,6 +113,7 @@ private class Player(private val script: Json) {
                 PhotoSettled.Outcome.NewPlaceDropped -> dropped("new_place_dropped")
                 PhotoSettled.Outcome.FilesMissing -> dropped("photo_missing")
                 PhotoSettled.Outcome.Expired -> dropped("expired")
+                PhotoSettled.Outcome.Erased -> dropped("erased")
                 PhotoSettled.Outcome.InvalidFiles -> dropped("rejected", 0, "invalid_files")
                 is PhotoSettled.Outcome.Rejected -> dropped("rejected", outcome.httpStatus, outcome.error)
             }
@@ -201,7 +202,7 @@ private class Player(private val script: Json) {
             "reportPhoto" -> return submit("photo_report", "photo_report" to only("photo", "reason"))
             "votePhoto" -> return submit("photo_vote", "photo_vote" to only("photo", "commons", "vote"))
             "removePhoto" -> return submit("photo_removal", "photo_removal" to only("photo"))
-            "erasePhotos" -> return submit("photo_erasure")
+            "erasePhotos" -> return json(photos!!.erasePhotos(input["contributor"].text!!, consent, input["contributorProof"].text, input["ref"].text))
             "reportFacts" -> {
                 val facts = input["facts"].obj!!.fields
                 val calls = facts.map { (name, value) ->

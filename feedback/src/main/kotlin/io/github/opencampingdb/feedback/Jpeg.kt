@@ -15,7 +15,7 @@ public object Jpeg {
         /** Bytes after the picture ends, often a second picture with its own Exif. */
         AFTER_END("after_end"),
 
-        /** Any other application segment a decoder does not need, such as a maker's notes, C2PA content credentials or a thumbnail. */
+        /** Any other segment a decoder does not need, such as a maker's notes, C2PA content credentials or a thumbnail. */
         OTHER("other"),
 
         /** The file stops being JPEG segments that can be read. Decode and encode it again before sending it. */
@@ -85,7 +85,7 @@ public object Jpeg {
     /**
      * The JPEG without its metadata: Exif and XMP (camera, time and often GPS
      * position), IPTC, comments, the multi-picture index, every other
-     * application segment a decoder does not need and everything after the
+     * segment a decoder does not need and everything after the
      * picture's end. A damaged file, whose metadata stays [Metadata.UNREADABLE],
      * is cleaned only up to the damage. The colour profile and the picture stay as they are.
      *
@@ -139,6 +139,11 @@ public object Jpeg {
                     end = at + 2
                     return
                 }
+                // A second picture before the first one's end.
+                if (marker == 0xd8) {
+                    isUnreadable = true
+                    return
+                }
                 val length = if (at + 4 <= data.size) data.lengthAt(at + 2) else 0
                 if (length < 2 || at + 2 + length > data.size) {
                     isUnreadable = true
@@ -158,8 +163,8 @@ public object Jpeg {
         }
 
         /**
-         * Null for what a decoder needs: every segment but comments and APP0 to
-         * APP15, a plain JFIF header, the colour profile and Adobe's colour transform.
+         * Null for what a decoder needs: the frame, its tables and scans, a plain
+         * JFIF header, the colour profile and Adobe's colour transform.
          */
         private fun kind(marker: Int, payload: Int, length: Int): Metadata? {
             fun holds(text: String) = length >= text.length && text.indices.all { data.at(payload + it) == text[it].code }
@@ -171,9 +176,9 @@ public object Jpeg {
                 // 14 bytes is a JFIF header without a thumbnail, which may show what a crop took away.
                 marker == 0xe0 && holds("JFIF\u0000") && length == 14 -> null
                 marker == 0xe2 && holds("ICC_PROFILE\u0000") -> null
-                marker == 0xee && holds("Adobe") -> null
-                marker in 0xe0..0xef -> Metadata.OTHER
-                else -> null
+                marker == 0xee && holds("Adobe") && length <= 12 -> null
+                marker in 0xc0..0xcf || marker in 0xda..0xdf -> null
+                else -> Metadata.OTHER
             }
         }
     }
