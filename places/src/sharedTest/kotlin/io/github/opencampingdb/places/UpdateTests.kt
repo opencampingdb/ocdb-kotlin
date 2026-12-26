@@ -268,6 +268,44 @@ class UpdateTests {
         assertEquals(online.folder.expected(), online.folder.files)
     }
 
+    @Test fun triesOnceAtLaunchToReplaceADamagedCopy() = test {
+        val copy = damaged()
+        launch(copy.folder, copy.server).places.use { places -> assertThrows(PlacesException::class.java) { places.all() } }
+        val first = launch(copy.folder, copy.server, checks = true) { it.failsUnpack = true }.places
+        eventually { first.lastUpdate != null }
+        assertEquals(UpdateFailure.STORAGE, first.lastUpdate?.reason)
+        first.close()
+        copy.server.forgetRequests()
+        val second = launch(copy.folder, copy.server, checks = true).places
+        delay(50)
+        assertEquals(emptyList<String>(), copy.server.requests)
+        assertThrows(PlacesException::class.java) { second.all() }
+        assertEquals(updated(1), second.update())
+        assertEquals(400, second.all().size)
+        assertEquals(copy.folder.expected(), copy.folder.files)
+    }
+
+    @Test fun refusesAWholeDatabaseOrABundledOneThatIsDamaged() = test {
+        val copy = damaged()
+        launch(copy.folder, copy.server).places.use { places -> assertThrows(PlacesException::class.java) { places.all() } }
+        val bytes = File(copy.folder.file, copy.folder.named()).readBytes()
+        val manifest = copy.release.manifest.toString()
+        val bundled = launch(copy.folder, copy.server, bundled = BundledRelease({ manifest.byteInputStream() }, { bytes.inputStream() })).places
+        assertEquals(ReleaseInfo.Source.STORAGE, bundled.info.source)
+
+        // As published, release 1 is damaged, and is what its manifest describes.
+        val packed = gzip(bytes)
+        copy.release.manifest.getJSONObject("database").put("bytes", packed.size).put("sha256", sha256(packed))
+        copy.server.publish(copy.release)
+        copy.server.serve(copy.release.databaseUrl, packed)
+        for (expected in listOf(listOf(MANIFEST_URL, copy.release.databaseUrl), listOf(MANIFEST_URL))) {
+            copy.server.forgetRequests()
+            assertEquals(UpdateFailure.PARSE, bundled.update().reason)
+            assertEquals(expected, copy.server.requests)
+        }
+        assertEquals(1, copy.folder.databases.size)
+    }
+
     @Test fun neverCarriesDamageNoReadHasFoundIntoTheNextRelease() = test {
         val copy = damaged()
         val next = copy.server.publish(release(2, copy.places, from = listOf(copy.release)))

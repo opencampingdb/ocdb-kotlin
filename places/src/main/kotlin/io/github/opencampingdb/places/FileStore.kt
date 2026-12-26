@@ -73,8 +73,13 @@ internal open class FileStore(val folder: File) {
      */
     open fun apply(changesets: List<String>, name: String) {
         openDatabase(path(name), readOnly = false).use { Changeset.apply(changesets.map(::path), it) }
+        checkPages(name)
+    }
+
+    /** Reads a whole database, and throws [SQLiteDatabaseCorruptException] when its pages do not hold together. */
+    fun checkPages(name: String) {
         val found = open(name).use { database -> database.rows("PRAGMA quick_check(1)") { it.textOrNull(0) } }.firstOrNull()
-        if (found != "ok") throw SQLiteDatabaseCorruptException("the open database is damaged")
+        if (found != "ok") throw SQLiteDatabaseCorruptException("the database is damaged: $found")
     }
 
     /** The size in bytes and the SHA-256, as lower case hex, of a file. */

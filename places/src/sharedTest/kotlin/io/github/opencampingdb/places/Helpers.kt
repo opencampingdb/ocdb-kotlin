@@ -318,7 +318,7 @@ internal class FaultyStore(folder: File) : FileStore(folder) {
 
     override fun gunzip(from: String, to: String, limit: Long?) {
         Thread.sleep(unpackDelay)
-        if (failsUnpack) throw IOException("no space left on device")
+        if (failsUnpack) throw IOException("write failed: ENOSPC (No space left on device)")
         super.gunzip(from, to, limit)
     }
 
