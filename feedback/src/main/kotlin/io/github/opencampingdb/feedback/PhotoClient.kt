@@ -231,7 +231,7 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
     /** The files without their metadata, and why they cannot be sent. */
     private suspend fun clean(files: PhotoFiles): Triple<ByteArray, ByteArray, List<String>> = withContext(Dispatchers.Default) {
         val problems = ArrayList<String>()
-        fun clean(name: String, file: ByteArray, most: Int): ByteArray {
+        fun clean(name: String, file: ByteArray): ByteArray {
             val clean = Jpeg.withoutMetadata(file)
             if (!Jpeg.isJpeg(clean)) {
                 problems += "$name is not a JPEG"
@@ -239,10 +239,13 @@ public class PhotoClient(options: FeedbackOptions, private val newPlaces: NewPla
                 // What is left of a damaged file can still say where it was taken.
                 problems += "$name is damaged: decode it and encode it again"
             }
-            if (clean.size > most) problems += "$name is over $most bytes"
             return clean
         }
-        Triple(clean("full", files.full, Validation.MAX_PHOTO_BYTES), clean("thumb", files.thumbnail, Validation.MAX_THUMBNAIL_BYTES), problems)
+        val full = clean("full", files.full)
+        val thumbnail = clean("thumb", files.thumbnail)
+        if (full.size > Validation.MAX_PHOTO_BYTES) problems += "full is over ${Validation.MAX_PHOTO_BYTES} bytes"
+        if (thumbnail.size > Validation.MAX_THUMBNAIL_BYTES) problems += "thumb is over ${Validation.MAX_THUMBNAIL_BYTES} bytes"
+        Triple(full, thumbnail, problems)
     }
 
     private suspend fun answer(files: PhotoFiles, details: Json.Obj, problems: List<String>, place: String, contributor: String): PhotoResult {
