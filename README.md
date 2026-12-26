@@ -113,6 +113,8 @@ It throws `OpenException` when there is no copy and none could be downloaded, wi
 | | |
 | --- | --- |
 | `near(latitude, longitude, radiusKm, kinds, groups, limit)` | Places within `radiusKm` (25) of a point, nearest first, at most `limit` (50). |
+| `along(route, withinKm, fromKm, kinds, groups, limit)` | Places within `withinKm` (5) of a route, in the order a traveller passes them, at most `limit` (100). Give it the detailed line your routing service answers, as `Location`s. `distanceKm` is a straight line to the route, and `alongKm` how far along it. With `fromKm`, it looks only at the route from that far along, such as from where the traveller is. To show more places, raise `limit`. |
+| `search(text, near, kinds, groups, limit)` | Places by name, best match first, at most `limit` (20). See [Search by name](#search-by-name). |
 | `places[id]` | The place with this id. A merged id leads to the place it was merged into. Null when the id was removed. |
 | `resolveId(id)` | The id a stored id points at now, or null when it was removed. Use it to move a saved favourite or note. |
 | `count()` | How many places there are. |
@@ -121,6 +123,16 @@ It throws `OpenException` when there is no copy and none could be downloaded, wi
 | `update()`, `lastUpdate`, `close()` | See [Updates](#updates). |
 
 The calls that read places may be made from any thread, and block while they read. They throw `PlacesException`.
+
+### Search by name
+
+```kotlin
+val found = places.search("lake epp", near = Location(-36.9, 144.6))
+```
+
+Every word typed must start a word of the place's name, Label, kind, suburb, nearest town or state, in any order, so "dump point broome" finds the dump points there. Capitals, accents and punctuation do not matter, and "Mt" finds "Mount". A match on the whole name comes first, then a name that starts with the text, a name with every word in it, a Label, and the rest. With `near`, the nearest of matches as good as each other comes first.
+
+The first search of a release reads the words of every place, which can take a few seconds on a phone. Later ones are quick, so make one as the search screen opens: `places.search("a", limit = 1)`.
 
 ### `Place`
 

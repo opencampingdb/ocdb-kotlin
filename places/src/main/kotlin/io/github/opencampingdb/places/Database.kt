@@ -67,6 +67,11 @@ internal class OpenRelease private constructor(val file: String, val info: Relea
     private var isRetired = false
     private var isClosed = false
     private var removesFile = false
+    private val searchLock = Any()
+    private var search: SearchIndex? = null
+
+    /** The words to search by, read by `make` the first time. Other threads that search meanwhile wait for them. */
+    fun searchIndex(make: () -> SearchIndex): SearchIndex = synchronized(searchLock) { search ?: make().also { search = it } }
 
     /** Keeps the connection open until [release]. False when it has closed, or is about to, because another release took over. */
     fun acquire(): Boolean =

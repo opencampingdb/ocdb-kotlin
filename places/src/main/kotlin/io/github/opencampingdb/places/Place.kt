@@ -3,9 +3,8 @@ package io.github.opencampingdb.places
 import org.json.JSONObject
 
 /** A point, in degrees (WGS 84). */
-public class Location internal constructor(json: JSONObject) {
-    public val lat: Double = json.needed("lat") { double(it) }
-    public val lon: Double = json.needed("lon") { double(it) }
+public class Location(public val lat: Double, public val lon: Double) {
+    internal constructor(json: JSONObject) : this(json.needed("lat") { double(it) }, json.needed("lon") { double(it) })
 
     override fun equals(other: Any?): Boolean = other is Location && lat == other.lat && lon == other.lon
 

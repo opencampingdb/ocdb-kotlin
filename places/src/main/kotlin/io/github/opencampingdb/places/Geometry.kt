@@ -8,7 +8,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 internal object Geometry {
-    private const val EARTH_RADIUS_KM = 6371.0088
+    const val EARTH_RADIUS_KM = 6371.0088
     private const val RADIAN = Math.PI / 180
 
     /** Great circle distance in kilometres. */
