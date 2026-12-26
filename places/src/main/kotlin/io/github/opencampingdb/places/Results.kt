@@ -73,14 +73,16 @@ public enum class UpdateFailure {
     STORAGE,
 }
 
-/** Thrown by [Places.open] when there is no copy to open and none could be downloaded. */
+/** Thrown by [Places.open] when there is no copy to open and none could be, or was to be, downloaded. */
 public class OpenException internal constructor(
-    /** Why the download failed, or null when [isFormatUnsupported]. */
+    /** Why the download failed, or null when [isFormatUnsupported] or [isNoCopy]. */
     public val reason: UpdateFailure?,
     message: String,
+    /** Whether there is no copy, and [Places.open] was told not to download one. */
+    public val isNoCopy: Boolean = false,
 ) : Exception(message) {
     /** Whether the latest release is of a format or layout this version of the package does not read. A newer version of the package may read it. */
-    public val isFormatUnsupported: Boolean get() = reason == null
+    public val isFormatUnsupported: Boolean get() = reason == null && !isNoCopy
 }
 
 /** Thrown by the calls that read places when the database, or a record in it, could not be read. */

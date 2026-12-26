@@ -173,7 +173,13 @@ class FileTests {
         assertTrue(worth(entry("a", "b", bytes = 99)))
         assertFalse(worth(entry("a", "b", bytes = 100)))
         assertFalse(worth(entry("a", "b", unpacked = 1000)))
-        assertTrue(worth(entry("a", "b", unpacked = 1000), entry("b", "c", unpacked = null)))
+        // One whose size is not given could be of any.
+        assertFalse(worth(entry("a", "b"), entry("b", "c", unpacked = null)))
+        val large = ManifestFile("", "", "", 100, 1L shl 30)
+        val half = 32L shl 20
+        assertTrue(ChangesetPath.isWorthTaking(listOf(entry("a", "b", unpacked = half), entry("b", "c", unpacked = half)), large))
+        assertFalse(ChangesetPath.isWorthTaking(listOf(entry("a", "b", unpacked = half), entry("b", "c", unpacked = half + 1)), large))
+        assertFalse(ChangesetPath.isWorthTaking(listOf(entry("a", "b"), entry("b", "c", unpacked = Long.MAX_VALUE)), large))
         assertTrue(worth(*Array(50) { entry("a", "b", bytes = 1, unpacked = 1) }))
         assertFalse(worth(*Array(51) { entry("a", "b", bytes = 1, unpacked = 1) }))
     }

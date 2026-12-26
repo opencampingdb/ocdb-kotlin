@@ -118,7 +118,14 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         val waitsFor: String? = null,
     ) {
         val type = body["type"].text.orEmpty()
+        val contributor get() = body["contributor"].text
         val isNewPlace get() = ref != null && type == "report" && body["report"]["kind"].text == "new_place"
+
+        /** When its next try is due. `ignoresBackoff` leaves only a wait the intake asked for. */
+        fun dueAt(ignoresBackoff: Boolean) = if (ignoresBackoff) intakeWaitUntil ?: 0.0 else nextAttemptAt
+
+        /** The place it is about, once that has an id. */
+        fun placeId(places: Map<String, Followed>) = if (waitsFor != null) places[waitsFor]?.place else body["place"].text
 
         fun copy(
             key: String = this.key,
@@ -219,7 +226,8 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
     private suspend fun device(): String {
         cachedDevice?.let { return it }
         val key = "$prefix.device"
-        val device = options.storage.get(key)?.takeIf { it.isNotEmpty() } ?: options.makeUuid().also { options.storage.set(key, it) }
+        // The intake refuses everything from an id that is not a UUID, so a damaged one is made again.
+        val device = options.storage.get(key)?.takeIf(Validation.uuid::matches) ?: options.makeUuid().also { options.storage.set(key, it) }
         cachedDevice = device
         return device
     }
@@ -383,10 +391,13 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
 
     // Sending the queue
 
-    /** Sends the due items in order, in batches, until one has to be tried again. */
-    suspend fun flush(ignoresBackoff: Boolean = false): FlushResult {
+    /**
+     * Sends the due items in order, in batches, until one has to be tried again.
+     * `onlyErasureOf` sends that contributor's request to erase their photos and nothing else, so no other item is in its way.
+     */
+    suspend fun flush(ignoresBackoff: Boolean = false, onlyErasureOf: String? = null): FlushResult {
         try {
-            return flushes.withLock { flushQueue(ignoresBackoff) }
+            return flushes.withLock { flushQueue(ignoresBackoff, onlyErasureOf) }
         } finally {
             tellRefusals()
             tellAnswers()
@@ -397,9 +408,12 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
     private val sending = HashSet<String>()
 
     /** A flush as it goes, by the items' keys, as other calls change the queue while a request is under way. */
-    private class Flush(val start: Double, val ignoresBackoff: Boolean) {
+    private class Flush(val start: Double, val ignoresBackoff: Boolean, val onlyErasureOf: String?) {
         val done = HashSet<String>()
         val tried = HashSet<String>()
+
+        /** The requests to erase it has met, as their type and contributor. */
+        val erasing = HashSet<Pair<String, String?>>()
 
         /** What became of each item in this round. */
         val outcomes = HashMap<String, Answer.Outcome>()
@@ -408,8 +422,8 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         var isStopped = false
     }
 
-    private suspend fun flushQueue(ignoresBackoff: Boolean): FlushResult {
-        val flush = Flush(now, ignoresBackoff)
+    private suspend fun flushQueue(ignoresBackoff: Boolean, onlyErasureOf: String?): FlushResult {
+        val flush = Flush(now, ignoresBackoff, onlyErasureOf)
         try {
             serial { mendTimes(flush.start) }
             while (true) {
@@ -430,12 +444,32 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         val places = readNewPlaces()
         flush.outcomes.clear()
         val due = ArrayList<Item>()
+        // The last item due by its own time, for each place.
+        val lastDue = HashMap<String, Int>()
+        queue.forEachIndexed { i, item -> if (item.dueAt(flush.ignoresBackoff) <= flush.start) item.placeId(places)?.let { lastDue[it] = i } }
+        // The places with an item that must wait: those after it wait too, or an older report would follow its correction.
+        val held = HashSet<String>()
         for (i in queue.indices) {
             var item = queue[i]
+            if (item.type in ERASURE_OF.values) flush.erasing += item.type to item.contributor
             if (item.key in flush.done || item.key in flush.tried) continue
             var unsent: Answer.Outcome? = null
+            val erasure = ERASURE_OF[item.type]
             if (flush.start - item.queuedAt > options.maxQueueAge.inWholeMilliseconds) {
                 unsent = Answer.Outcome.Dropped
+            } else if (erasure != null && item.contributor != null && queue.drop(i + 1).any { it.type == erasure && it.contributor == item.contributor }) {
+                // Sent after the request to erase them, it would be a new review or vote.
+                unsent = Answer.Outcome.Dropped
+            } else if (flush.onlyErasureOf != null && (item.type != "photo_erasure" || item.contributor != flush.onlyErasureOf)) {
+                continue
+            } else if (erasure != null && (erasure to item.contributor) in flush.erasing) {
+                // Sent after the request, it goes in a later flush: the intake erases what it receives in the same second.
+                item.placeId(places)?.let { held += it }
+                continue
+            } else if (item.type == "photo_erasure" && item.contributor in uploads) {
+                // A photo on its way would arrive after the request, and stay. The end of the upload sends it.
+                hasHeldErasure = true
+                continue
             } else if (item.waitsFor != null) {
                 // Still waiting for its new place: kept unsent, and never in the way of the items after it.
                 val followed = places[item.waitsFor] ?: continue
@@ -449,8 +483,14 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
             }
             if (item.intakeWaitUntil != null && item.intakeWaitUntil <= flush.start) item = item.copy(intakeWaitUntil = null)
             queue[i] = item
-            val dueAt = if (flush.ignoresBackoff) item.intakeWaitUntil ?: 0.0 else item.nextAttemptAt
-            if (!flush.isStopped && dueAt <= flush.start && due.size < options.maxBatchSize) due += item
+            val place = item.placeId(places)
+            // One held back by the client's own backoff goes with a later one about its place, and before it.
+            val goesAlong = item.intakeWaitUntil == null && place != null && (lastDue[place] ?: -1) > i
+            if ((!goesAlong && item.dueAt(flush.ignoresBackoff) > flush.start) || place in held) {
+                place?.let { held += it }
+                continue
+            }
+            if (!flush.isStopped && due.size < options.maxBatchSize) due += item
         }
         cachedQueue = queue
         due.mapTo(sending) { it.key }
@@ -486,6 +526,15 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
                 item.copy(attempts = attempts, nextAttemptAt = flush.start + backoff(attempts, options.random()))
             } else {
                 (now + kept.wait).let { item.copy(attempts = attempts, nextAttemptAt = it, intakeWaitUntil = it) }
+            }
+        }.toMutableList()
+        // Later ones about a kept one's place wait with it. One due sooner would take it along, and one that always fails would then stop every flush.
+        val places = readNewPlaces()
+        for ((i, item) in queue.withIndex()) {
+            val place = if (results[item.key] is Settled.Kept) item.placeId(places) ?: continue else continue
+            for (j in i + 1 until queue.size) {
+                val later = queue[j]
+                if (results[later.key] !is Settled.Kept && later.placeId(places) == place) queue[j] = later.copy(nextAttemptAt = maxOf(later.nextAttemptAt, item.nextAttemptAt))
             }
         }
         cachedQueue = queue.filter { it.key !in flush.done }
@@ -564,14 +613,17 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         }
     }
 
-    /** Checks every call, queues them all with one save, and sends them in one flush. Nothing is queued when any is refused. */
-    suspend fun submit(calls: List<Call>, type: String, waits: Boolean): List<SubmitResult> {
+    /**
+     * Checks every call, queues them all with one save, and sends them in one flush. Nothing is queued when any is refused.
+     * `alongside` runs once they are checked and before they are saved, with nothing else reading or saving meanwhile.
+     */
+    suspend fun submit(calls: List<Call>, type: String, waits: Boolean, alongside: suspend () -> Unit = { }): List<SubmitResult> {
         for (call in calls) {
             if (!call.consent) throw FeedbackException.ConsentRequired()
             if (call.ref != null && !isRef(call.ref)) throw FeedbackException.Invalid(listOf("ref must be a string of 1 to $MAX_REF_LENGTH characters"))
         }
         if (calls.isEmpty()) return emptyList()
-        val keys = serial { queue(calls, type, waits) }
+        val keys = serial { queue(calls, type, waits, alongside) }
         // The items are saved, so a failed flush leaves them queued: an error here would have the app send them twice.
         val flushing = scope.async { flush() }
         if (!waits) return keys.map { SubmitResult.Queued }
@@ -587,11 +639,12 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         }
     }
 
-    private suspend fun queue(calls: List<Call>, type: String, waits: Boolean): List<String> {
+    private suspend fun queue(calls: List<Call>, type: String, waits: Boolean, alongside: suspend () -> Unit): List<String> {
         val queue = readQueue().toMutableList()
         readNewPlaces()
         val device = device()
         val items = calls.map { item(it, type, device, queue) }
+        alongside()
         queue += items
         val keys = items.map { it.key }
         // Past the limit the oldest item goes, but never an erasure: when only erasures are left, they all stay.
@@ -676,12 +729,65 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         )
     }
 
-    // Waiting photos
+    // Photos
+
+    /** How many uploads are under way for each contributor. A request to erase their photos waits for them. */
+    private val uploads = HashMap<String, Int>()
+    private var hasHeldErasure = false
+
+    /** Runs an upload. A request to erase the contributor's photos that was held back for it goes once it is over. */
+    suspend fun <T> uploading(contributor: String, work: suspend () -> T): T {
+        uploads[contributor] = (uploads[contributor] ?: 0) + 1
+        try {
+            return work()
+        } finally {
+            val left = uploads.getValue(contributor) - 1
+            if (left > 0) uploads[contributor] = left else uploads -= contributor
+            if (hasHeldErasure && left == 0) {
+                hasHeldErasure = false
+                // In the scope, as the call that sent the photo may be cancelled.
+                scope.launch {
+                    try {
+                        flush()
+                    } catch (_: Exception) {
+                        // Left to the next flush.
+                    }
+                }
+            }
+        }
+    }
+
+    private val erasures = HashMap<String, Int>()
+
+    /** How many times the contributor's photos were asked to be erased, to tell whether it was while one was on its way. */
+    fun erasures(contributor: String): Int = erasures[contributor] ?: 0
+
+    fun countErasure(contributor: String) {
+        erasures[contributor] = erasures(contributor) + 1
+    }
+
+    /** Whether a request to erase the contributor's photos is still queued. A photo sent before it would go with the others. */
+    suspend fun isErasureQueued(contributor: String): Boolean = serial { readQueue().any { it.type == "photo_erasure" && it.contributor == contributor } }
+
+    /** Photos settled but still in the stored list, by the whole entry: a key alone can name another photo by now. */
+    private val settledPhotos = HashSet<String>()
+    val hasSettledPhotos get() = settledPhotos.isNotEmpty()
+
+    /** Counts a photo as no longer waiting, until the list without it is saved. */
+    fun settle(photo: WaitingPhoto) {
+        settledPhotos += photo.entry
+    }
 
     /** The photos waiting for a new place's id. The app keeps the files. */
-    suspend fun waitingPhotos(): List<WaitingPhoto> = options.storage.get("$prefix.waitingphotos")?.let(Json::read).array.orEmpty().mapNotNull(WaitingPhoto::read)
+    suspend fun waitingPhotos(): List<WaitingPhoto> =
+        options.storage.get("$prefix.waitingphotos")?.let(Json::read).array.orEmpty().mapNotNull(WaitingPhoto::read).filter { it.entry !in settledPhotos }
 
-    suspend fun writeWaitingPhotos(photos: List<WaitingPhoto>) = write("waitingphotos", if (photos.isEmpty()) null else Json.Arr(photos.map { it.json }))
+    suspend fun isWaiting(photo: WaitingPhoto): Boolean = waitingPhotos().any { it.entry == photo.entry }
+
+    suspend fun writeWaitingPhotos(photos: List<WaitingPhoto>) {
+        write("waitingphotos", if (photos.isEmpty()) null else Json.Arr(photos.map { it.json }))
+        settledPhotos.clear()
+    }
 
     companion object {
         const val MAX_REF_LENGTH = 100
@@ -690,6 +796,9 @@ internal class Intake(val options: FeedbackOptions, prefix: String) {
         /** The longest wait an intake's `Retry-After` sets: a day. */
         private const val LONGEST_INTAKE_WAIT = 86_400_000.0
         private const val LONGEST_BACKOFF = 6 * 3_600_000.0
+
+        /** What takes back each kind of contribution. */
+        private val ERASURE_OF = mapOf("review" to "review_erasure", "photo_vote" to "photo_erasure")
 
         /** Kept when the queue is full: requests to erase or remove what a contributor sent. */
         private val ERASURES = setOf("review_erasure", "photo_erasure", "photo_removal")

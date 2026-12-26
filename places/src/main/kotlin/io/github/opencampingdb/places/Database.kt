@@ -70,6 +70,9 @@ internal class OpenRelease private constructor(val file: String, val info: Relea
     private val searchLock = Any()
     private var search: SearchIndex? = null
 
+    /** Whether a read has found the file damaged, now or before the app was last closed. */
+    @Volatile var isDamaged = false
+
     /** The words to search by, read by `make` the first time. Other threads that search meanwhile wait for them. */
     fun searchIndex(make: () -> SearchIndex): SearchIndex = synchronized(searchLock) { search ?: make().also { search = it } }
 

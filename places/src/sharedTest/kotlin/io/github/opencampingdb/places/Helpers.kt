@@ -318,7 +318,7 @@ internal class FaultyStore(folder: File) : FileStore(folder) {
 
     override fun gunzip(from: String, to: String, limit: Long?) {
         Thread.sleep(unpackDelay)
-        if (failsUnpack) throw IOException("no space left on device")
+        if (failsUnpack) throw IOException("write failed: ENOSPC (No space left on device)")
         super.gunzip(from, to, limit)
     }
 
@@ -374,13 +374,14 @@ internal class TestScope {
         server: Server,
         bundled: BundledRelease? = null,
         checks: Boolean = false,
+        downloads: Boolean = true,
         layouts: List<Int> = listOf(3),
         rewrite: ((String) -> String)? = null,
         onUpdate: ((UpdateResult) -> Unit)? = null,
         faults: (FaultyStore) -> Unit = { },
     ): Launched {
         val store = FaultyStore(folder.file).also(faults)
-        val places = Places.open({ store }, Updater.Settings(bundled, MANIFEST_URL, rewrite, server, onUpdate, layouts), checks)
+        val places = Places.open({ store }, Updater.Settings(bundled, MANIFEST_URL, rewrite, server, onUpdate, layouts), checks, downloads)
         opened += places
         return Launched(places, store)
     }
@@ -395,9 +396,9 @@ internal class TestScope {
     }
 
     /** The exception that opening threw. */
-    suspend fun openFailure(folder: TestFolder, server: Server, rewrite: ((String) -> String)? = null): OpenException {
+    suspend fun openFailure(folder: TestFolder, server: Server, downloads: Boolean = true, rewrite: ((String) -> String)? = null): OpenException {
         try {
-            launch(folder, server, rewrite = rewrite)
+            launch(folder, server, downloads = downloads, rewrite = rewrite)
         } catch (error: OpenException) {
             return error
         }

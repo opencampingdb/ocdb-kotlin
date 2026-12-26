@@ -20,6 +20,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -184,6 +186,7 @@ class UpdateTests {
         val first = opened()
         val next = first.server.publish(release(2, release2Places(), from = listOf(first.release)))
         first.server.damage(next.changesetUrls[0])
+        first.server.damage(next.databaseUrl)
         assertEquals(UpdateFailure.CHECKSUM, first.places.update().reason)
         assertEquals("Wattle Flat Camp", first.places[Id.NAMED_CAMP]?.name)
 
@@ -195,6 +198,148 @@ class UpdateTests {
         // A download that stopped short is tried again.
         first.server.serve(whole.databaseUrl, full)
         assertEquals(updated(3), first.places.update())
+    }
+
+    @Test fun downloadsTheWholeDatabaseWhenAChangesetIsDamaged() = test {
+        val plain = "plain".encodeToByteArray()
+        for (isGzip in listOf(true, false)) {
+            val first = opened()
+            val next = first.server.publish(release(2, release2Places(), from = listOf(first.release), edit = {
+                if (!isGzip) it.getJSONArray("changesets").getJSONObject(0).put("bytes", plain.size).put("sha256", sha256(plain))
+            }))
+            if (isGzip) first.server.damage(next.changesetUrls[0]) else first.server.serve(next.changesetUrls[0], plain)
+            val result = first.places.update()
+            assertEquals(UpdateResult.Status.UPDATED, result.status)
+            assertTrue("so the whole database was downloaded" in result.message.orEmpty())
+            assertEquals(listOf(MANIFEST_URL, next.changesetUrls[0], next.databaseUrl), first.server.requests)
+            assertEquals(9, first.places.count())
+            assertEquals(first.folder.expected(), first.folder.files)
+        }
+    }
+
+    // A damaged copy
+
+    private class Damaged(val folder: TestFolder, val server: Server, val release: TestRelease, val places: List<JSONObject>)
+
+    /** Release 1 with places enough to fill many pages, its stored copy damaged in the middle, where opening does not look. */
+    private suspend fun TestScope.damaged(): Damaged {
+        val places = List(400) { JSONObject(fixturePlaces()[0].toString()).put("id", "ocdb_01J0000000000000000000${padded(it, 4)}") }
+        val folder = folder()
+        val server = Server()
+        val release = server.publish(release(places = places))
+        launch(folder, server).places.close()
+        RandomAccessFile(File(folder.file, folder.named()), "rw").use {
+            it.seek(it.length() / 2 / 4096 * 4096)
+            it.write(ByteArray(80 * 1024))
+        }
+        server.forgetRequests()
+        return Damaged(folder, server, release, places)
+    }
+
+    @Test fun downloadsAgainACopyAReadFoundDamaged() = test {
+        val copy = damaged()
+        val places = launch(copy.folder, copy.server).places
+        assertThrows(PlacesException::class.java) { places.all() }
+        assertEquals(updated(1), places.update())
+        assertEquals(listOf(MANIFEST_URL, copy.release.databaseUrl), copy.server.requests)
+        assertEquals(400, places.all().size)
+        assertEquals(UpdateResult.Status.UP_TO_DATE, places.update().status)
+        assertEquals(copy.folder.expected(), copy.folder.files)
+    }
+
+    @Test fun aLaunchAfterACopyWasFoundDamagedReplacesIt() = test {
+        // With no signal, from the same release in the app.
+        val offline = damaged()
+        launch(offline.folder, offline.server).places.use { places -> assertThrows(PlacesException::class.java) { places.search("camp") } }
+        assertTrue("damaged.txt" in offline.folder.files)
+        offline.server.isOffline = true
+        val bundled = launch(offline.folder, offline.server, bundled = offline.release.bundled()).places
+        assertEquals(ReleaseInfo.Source.BUNDLED, bundled.info.source)
+        assertEquals(400, bundled.all().size)
+        assertEquals(offline.folder.expected(), offline.folder.files)
+
+        // Else by a check, though the last was under an hour ago.
+        val online = damaged()
+        launch(online.folder, online.server).places.use { places -> assertThrows(PlacesException::class.java) { places.all() } }
+        val places = launch(online.folder, online.server, checks = true).places
+        eventually { places.lastUpdate != null }
+        assertEquals(updated(1), places.lastUpdate)
+        assertEquals(400, places.all().size)
+        assertEquals(online.folder.expected(), online.folder.files)
+    }
+
+    @Test fun triesOnceAtLaunchToReplaceADamagedCopy() = test {
+        val copy = damaged()
+        launch(copy.folder, copy.server).places.use { places -> assertThrows(PlacesException::class.java) { places.all() } }
+        val first = launch(copy.folder, copy.server, checks = true) { it.failsUnpack = true }.places
+        eventually { first.lastUpdate != null }
+        assertEquals(UpdateFailure.STORAGE, first.lastUpdate?.reason)
+        first.close()
+        copy.server.forgetRequests()
+        val second = launch(copy.folder, copy.server, checks = true).places
+        delay(50)
+        assertEquals(emptyList<String>(), copy.server.requests)
+        assertThrows(PlacesException::class.java) { second.all() }
+        assertEquals(updated(1), second.update())
+        assertEquals(400, second.all().size)
+        assertEquals(copy.folder.expected(), copy.folder.files)
+    }
+
+    @Test fun refusesAWholeDatabaseOrABundledOneThatIsDamaged() = test {
+        val copy = damaged()
+        launch(copy.folder, copy.server).places.use { places -> assertThrows(PlacesException::class.java) { places.all() } }
+        val bytes = File(copy.folder.file, copy.folder.named()).readBytes()
+        val manifest = copy.release.manifest.toString()
+        val bundled = launch(copy.folder, copy.server, bundled = BundledRelease({ manifest.byteInputStream() }, { bytes.inputStream() })).places
+        assertEquals(ReleaseInfo.Source.STORAGE, bundled.info.source)
+
+        assertEquals(1, copy.folder.databases.size)
+
+        // As published, release 2 is damaged, and is what its manifest describes.
+        val next = release(2, copy.places)
+        val whole = next.database.readBytes()
+        val packed = gzip(whole.copyOf().also { it.fill(0, whole.size / 2 / 4096 * 4096, whole.size / 2 / 4096 * 4096 + 80 * 1024) })
+        next.manifest.getJSONObject("database").put("bytes", packed.size).put("sha256", sha256(packed))
+        val first = opened()
+        first.server.publish(next)
+        first.server.serve(next.databaseUrl, packed)
+        for (expected in listOf(listOf(MANIFEST_URL, next.databaseUrl), listOf(MANIFEST_URL))) {
+            first.server.forgetRequests()
+            assertEquals(UpdateFailure.PARSE, first.places.update().reason)
+            assertEquals(expected, first.server.requests)
+        }
+        assertEquals(8, first.places.count())
+        assertEquals(1, first.folder.databases.size)
+
+        // With no sound copy it is tried again, as the file may have been damaged on this device.
+        val empty = folder()
+        repeat(2) {
+            first.server.forgetRequests()
+            openFailure(empty, first.server)
+            assertEquals(listOf(MANIFEST_URL, next.databaseUrl), first.server.requests)
+        }
+    }
+
+    @Test fun downloadsOnceNotAtEachLaunchWhenTheReplacementCannotBeNamed() = test {
+        val copy = damaged()
+        launch(copy.folder, copy.server).places.use { places -> assertThrows(PlacesException::class.java) { places.all() } }
+        copy.server.forgetRequests()
+        repeat(3) {
+            val places = launch(copy.folder, copy.server, checks = true) { it.failsPointer = true }.places
+            if (it == 0) eventually { places.lastUpdate?.stored == false }
+            delay(30)
+            places.close()
+        }
+        assertEquals(listOf(MANIFEST_URL, copy.release.databaseUrl), copy.server.requests)
+    }
+
+    @Test fun neverCarriesDamageNoReadHasFoundIntoTheNextRelease() = test {
+        val copy = damaged()
+        val next = copy.server.publish(release(2, copy.places, from = listOf(copy.release)))
+        val places = launch(copy.folder, copy.server).places
+        assertEquals(UpdateResult.Status.UPDATED, places.update().status)
+        assertEquals(listOf(MANIFEST_URL, next.changesetUrls[0], next.databaseUrl), copy.server.requests)
+        assertEquals(400, places.all().size)
     }
 
     @Test fun answersAFileThatChecksOutButDoesNotUnpackAsItShould() = test {
@@ -281,6 +426,50 @@ class UpdateTests {
         assertEquals(UpdateFailure.STORAGE, first.places.update().reason)
         assertEquals(listOf(MANIFEST_URL), first.server.requests)
         assertEquals(first.folder.expected(), first.folder.files)
+    }
+
+    @Test fun answersADownloadWithNoRoomAsStorage() = test {
+        val first = opened()
+        first.server.publish(release(2))
+        for ((error, reason) in listOf(IOException("write failed: ENOSPC (No space left on device)") to UpdateFailure.STORAGE, IOException("timeout") to UpdateFailure.NETWORK)) {
+            val full = object : ReleaseDownloader {
+                override suspend fun fetch(url: String): ByteArray = first.server.fetch(url)
+
+                override suspend fun download(url: String, file: File) = throw IOException("the download failed", error)
+            }
+            Places.open({ FaultyStore(first.folder.file) }, Updater.Settings(null, MANIFEST_URL, null, full, null), checksForUpdates = false).use {
+                assertEquals(reason, it.update().reason)
+            }
+        }
+    }
+
+    @Test fun waitsADayAfterAReleaseCouldNotBeStored() = test {
+        val first = opened()
+        val checked = File(first.folder.file, "last-check.json")
+        first.server.publish(release(2))
+        first.store.failsPointer = true
+        assertEquals(false, first.places.update().stored)
+        assertTrue(JSONObject(checked.readText()).getBoolean("full"))
+        first.store.failsPointer = false
+        first.server.publish(release(3))
+        first.store.failsUnpack = true
+        assertEquals(UpdateFailure.STORAGE, first.places.update().reason)
+        assertTrue(JSONObject(checked.readText()).getBoolean("full"))
+        first.places.close()
+        for ((hours, checks) in listOf(23 to false, 25 to true)) {
+            checked.writeText("""{"checked_at":${System.currentTimeMillis() - hours * 3_600_000L},"full":true}""")
+            first.server.forgetRequests()
+            val places = launch(first.folder, first.server, checks = true).places
+            if (checks) {
+                eventually { places.lastUpdate != null }
+                assertEquals(updated(3), places.lastUpdate)
+            } else {
+                delay(50)
+                assertEquals(emptyList<String>(), first.server.requests)
+                places.close()
+            }
+        }
+        assertFalse(JSONObject(checked.readText()).has("full"))
     }
 
     @Test fun answersRunningOutOfMemory() = test {

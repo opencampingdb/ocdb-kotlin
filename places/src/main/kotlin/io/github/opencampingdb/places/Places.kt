@@ -3,6 +3,7 @@ package io.github.opencampingdb.places
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,6 +46,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * Checks for a newer release and, when there is one, downloads, checks,
      * stores and opens it. Never throws but when its coroutine is cancelled:
      * the last good copy stays open when it fails.
+     *
+     * When a read has found the open copy damaged, it downloads the whole
+     * database, even of the same release.
      *
      * Once a day is plenty. Calls made while one runs share it. Cancelling the
      * calling coroutine stops the run, unless another call, or the check
@@ -167,9 +171,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      *
      * Every word of `text` must start a word of the place's name, Label, kind,
      * suburb, nearest town or state, in any order: "lake epp", "dump point
-     * broome". Capitals, accents and punctuation do not matter, and "Mt" finds
-     * "Mount". A match on the name comes before the others, and one that
-     * starts with the text before that.
+     * broome". Capitals, accents and punctuation do not matter, "Mt" finds
+     * "Mount" and "BIG4" finds "Big 4". A match on the name comes before the
+     * others, and one that starts with the text before that.
      *
      * The first search of each release reads the words of every place, which
      * can take a few seconds on a phone and some 30 MB of memory. Later
@@ -243,6 +247,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             if (!release.acquire()) continue
             try {
                 return use(release)
+            } catch (error: PlacesException) {
+                if (error.cause is SQLiteDatabaseCorruptException) updater.noteDamage(release)
+                throw error
             } finally {
                 release.release()
             }
@@ -266,7 +273,10 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         var last = Long.MIN_VALUE
         while (true) {
             val rows = query(database, "SELECT rowid, $columns FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", listOf(last)) { it.getLong(0) to read(it) }
-            last = rows.lastOrNull()?.first ?: return
+            val next = rows.lastOrNull()?.first ?: return
+            // A damaged file can answer rows out of order, which would never end.
+            if (next <= last) throw SQLiteDatabaseCorruptException("its rows are out of order").let { PlacesException("the database could not be read: ${it.message}", it) }
+            last = next
             use(rows.map { it.second })
         }
     }
@@ -347,6 +357,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         /** [open] checks for a newer release at most this often: one hour, as the data repository asks. [update] always checks. */
         public const val CHECK_INTERVAL_MS: Long = 60 * 60 * 1000
 
+        /** How long [open] waits after a check that could not store its release (a full disk, say), as each one downloads the same files. */
+        internal const val CHECK_INTERVAL_WHEN_FULL_MS: Long = 24 * CHECK_INTERVAL_MS
+
         /**
          * Opens the newest release the device has, or downloads the latest one.
          *
@@ -363,8 +376,11 @@ public class Places private constructor(private val updater: Updater) : Closeabl
          *   Defaults to one of its own under [Context.getNoBackupFilesDir], which the system never clears or backs up.
          * @param bundled A release shipped inside the app, so the first launch works with no network.
          * @param checksForUpdates Whether to check for a newer release when
-         *   there is already a copy, at most once an hour ([CHECK_INTERVAL_MS]).
+         *   there is already a copy, at most once an hour ([CHECK_INTERVAL_MS]), or a day after one that found the disk full or could not store its release.
          *   With false, nothing is fetched unless there is no copy at all, and you call [update] when you choose.
+         * @param downloadsWhenMissing Whether to download the latest release
+         *   when there is no copy at all. With false, `open` throws an
+         *   [OpenException] with [OpenException.isNoCopy] instead. With `checksForUpdates` false too, it makes no request.
          * @param manifestUrl The manifest to follow. Must be https.
          * @param downloader Makes the requests. Defaults to [HttpDownloader].
          * @param rewriteUrl Changes a data file's url before it is fetched, for
@@ -373,7 +389,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
          * @param onUpdate Called with the result each time a check finishes, the
          *   one opening starts included, but not the download that opening waits
          *   for. It is called on no particular thread, and not after [close].
-         * @throws OpenException when there is no copy to open and none could be downloaded.
+         * @throws OpenException when there is no copy to open and none could be, or was to be, downloaded.
          * @throws IllegalArgumentException for a `manifestUrl` that is not https.
          */
         public suspend fun open(
@@ -381,16 +397,17 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             folder: File? = null,
             bundled: BundledRelease? = null,
             checksForUpdates: Boolean = true,
+            downloadsWhenMissing: Boolean = true,
             manifestUrl: String = DEFAULT_MANIFEST_URL,
             downloader: ReleaseDownloader = HttpDownloader(),
             rewriteUrl: ((String) -> String)? = null,
             onUpdate: ((UpdateResult) -> Unit)? = null,
         ): Places {
             val settings = Updater.Settings(bundled, manifestUrl, rewriteUrl, downloader, onUpdate)
-            return open({ FileStore(folder ?: File(context.noBackupFilesDir, "opencampingdb")) }, settings, checksForUpdates)
+            return open({ FileStore(folder ?: File(context.noBackupFilesDir, "opencampingdb")) }, settings, checksForUpdates, downloadsWhenMissing)
         }
 
-        internal suspend fun open(store: () -> FileStore, settings: Updater.Settings, checksForUpdates: Boolean): Places {
+        internal suspend fun open(store: () -> FileStore, settings: Updater.Settings, checksForUpdates: Boolean, downloadsWhenMissing: Boolean = true): Places {
             require(Downloads.containing(settings.manifestUrl) != null) { "manifestUrl must be https, with no user name or relative parts" }
             val made =
                 try {
@@ -399,7 +416,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
                     throw OpenException(UpdateFailure.STORAGE, "the folder could not be made: ${error.message}")
                 }
             val updater = Updater(made, settings)
-            updater.open(checksForUpdates)
+            updater.open(checksForUpdates, downloadsWhenMissing)
             return Places(updater)
         }
     }

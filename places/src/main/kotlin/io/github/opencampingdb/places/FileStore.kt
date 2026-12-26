@@ -1,6 +1,7 @@
 package io.github.opencampingdb.places
 
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -65,9 +66,20 @@ internal open class FileStore(val folder: File) {
     /** Opens a database for reading. */
     open fun open(name: String): SQLiteDatabase = openDatabase(path(name), readOnly = true)
 
-    /** Applies changesets in order to a database, on a connection of its own. */
+    /**
+     * Applies changesets in order to a database, on a connection of its own,
+     * and checks the whole file, as one damaged where no change was made would
+     * otherwise be copied from release to release.
+     */
     open fun apply(changesets: List<String>, name: String) {
         openDatabase(path(name), readOnly = false).use { Changeset.apply(changesets.map(::path), it) }
+        checkPages(name)
+    }
+
+    /** Reads a whole database, and throws [SQLiteDatabaseCorruptException] when its pages do not hold together. */
+    fun checkPages(name: String) {
+        val found = open(name).use { database -> database.rows("PRAGMA quick_check(1)") { it.textOrNull(0) } }.firstOrNull()
+        if (found != "ok") throw SQLiteDatabaseCorruptException("the database is damaged: $found")
     }
 
     /** The size in bytes and the SHA-256, as lower case hex, of a file. */
@@ -83,9 +95,9 @@ internal open class FileStore(val folder: File) {
         return bytes to digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
     }
 
-    /** Unpacks a gzip file, a piece at a time. Stops once it is larger than `limit`, the size the manifest gives, so a file cannot fill the disk. */
+    /** Unpacks a gzip file, a piece at a time. Stops once it is larger than `limit`, the size the manifest gives, or than 1 GB, so a file cannot fill the disk. */
     open fun gunzip(from: String, to: String, limit: Long?) {
-        path(from).inputStream().use { input -> unpack(input, to, limit ?: LARGEST) }
+        path(from).inputStream().use { input -> unpack(input, to, minOf(limit ?: LARGEST, LARGEST)) }
     }
 
     /** Copies a database in, unpacking it first when it is a gzip file. */
@@ -129,7 +141,7 @@ internal open class FileStore(val folder: File) {
         /** Bytes read or written at a time, so a database is never held whole in memory. */
         const val CHUNK = 1 shl 16
 
-        /** The most a file may unpack to when the manifest does not say: over ten times a release's database. */
-        const val LARGEST = 2L shl 30
+        /** The most a file may unpack to, whatever the manifest says: over six times a release's database. */
+        const val LARGEST = 1L shl 30
     }
 }
