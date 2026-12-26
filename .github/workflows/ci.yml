@@ -67,11 +67,18 @@ jobs:
           yes | "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --name test --package "$IMAGE" --device pixel_2
-          # The default asks for more free disk than the runner always has.
-          sed -i '/^disk.dataPartition.size/d' "$ANDROID_AVD_HOME/test.avd/config.ini"
-          echo disk.dataPartition.size=2G >> "$ANDROID_AVD_HOME/test.avd/config.ini"
+          # The emulator wants 7.4 GB free, which the runner does not always have.
+          sudo rm -rf /opt/hostedtoolcache/CodeQL /usr/share/dotnet /usr/share/swift
+          df -h "$ANDROID_AVD_HOME"
           nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 > emulator.log 2>&1 &
-          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
+          emulator=$!
+          until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do
+            if [ $SECONDS -gt 700 ] || ! kill -0 $emulator; then
+              cat emulator.log
+              exit 1
+            fi
+            sleep 2
+          done
       - run: ./gradlew :places:connectedDebugAndroidTest :examples:nearby:connectedDebugAndroidTest
       - name: Show what failed
         if: failure()
