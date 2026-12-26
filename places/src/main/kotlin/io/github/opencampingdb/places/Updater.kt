@@ -60,6 +60,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
          * does not read: not downloaded again until the manifest changes or the package reads more.
          */
         const val DATABASE_FAILED = "database-failed.txt"
+
+        /** The database file a read found damaged, for the next launch to replace. */
+        const val DAMAGED = "damaged.txt"
     }
 
     /** A file the pointer names, and the release it says the file holds. */
@@ -102,10 +105,10 @@ internal class Updater(private val store: FileStore, private val settings: Setti
     // Opening
 
     /** Opens the stored copy or the bundled one, whichever is newer, or downloads one when there is neither. */
-    suspend fun open(checksForUpdates: Boolean) {
+    suspend fun open(checksForUpdates: Boolean, downloadsWhenMissing: Boolean = true) {
         try {
             // Waits for the last run of a `Places` that was closed, which may still be ending.
-            withContext(Dispatchers.IO) { folderLock.withLock { openNewest(checksForUpdates) } }
+            withContext(Dispatchers.IO) { folderLock.withLock { openNewest(checksForUpdates, downloadsWhenMissing) } }
         } catch (error: Throwable) {
             // Also when the caller was cancelled as this ended, and so never gets a `Places` to close.
             close()
@@ -115,7 +118,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         }
     }
 
-    private suspend fun openNewest(checksForUpdates: Boolean) {
+    private suspend fun openNewest(checksForUpdates: Boolean, downloadsWhenMissing: Boolean) {
         val stored = openStored()
         current = stored
         var bundleError: String? = null
@@ -126,18 +129,23 @@ internal class Updater(private val store: FileStore, private val settings: Setti
                 bundleError = describe(error)
             }
         }
-        if (current != null) {
+        val open = current
+        if (open != null) {
             tidy()
             // Nobody waits for this one, so only close() stops it.
-            if (checksForUpdates && isCheckDue()) share()
+            if (checksForUpdates && (open.isDamaged || isCheckDue())) share()
             return
         }
         // First, as what a stopped download left behind may be what fills the disk.
         tidy()
+        val extra = bundleError?.let { " (the bundled database could not be read: $it)" }.orEmpty()
+        if (!downloadsWhenMissing) {
+            val why = if (unopened != null || hasUnreadPointer) "the stored copy could not be read for now" else "there is no copy to open"
+            throw OpenException(null, "$why, and none is to be downloaded$extra", isNoCopy = true)
+        }
         val result = run()
         lastUpdate = result
         if (current == null) {
-            val extra = bundleError?.let { " (the bundled database could not be read: $it)" }.orEmpty()
             throw OpenException(result.reason, "no copy to open and the download failed: ${result.message ?: "no copy"}$extra")
         }
         tidy()
@@ -153,7 +161,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
                 return null
             }
         try {
-            return openDatabase(pointer.file, ReleaseInfo.Source.STORAGE)
+            return openDatabase(pointer.file, ReleaseInfo.Source.STORAGE).also { it.isDamaged = isNotedDamaged(it.file) }
         } catch (error: Exception) {
             // A format this package does not read, or a file that is no database at all, is let go.
             if (error !is ReleaseError && (error as? SQLiteException)?.isBroken != true && store.exists(pointer.file)) unopened = pointer
@@ -164,7 +172,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
     /** Copies the bundled database into the folder and opens it, unless it is not known to be newer than the stored one. */
     private fun openBundled(bundled: BundledRelease, stored: OpenRelease?) {
         val manifest = Manifest.parse(bundled.manifest().use { it.readBytes() }.decodeToString())
-        if (stored != null && !stored.info.id.isOlderThan(manifest.release)) return
+        // One found damaged gives way to the same release too.
+        val isMended = stored != null && stored.isDamaged && stored.info.dataVersion == manifest.release.dataVersion
+        if (stored != null && !isMended && !stored.info.id.isOlderThan(manifest.release)) return
         val file = newDatabaseName()
         val copy: OpenRelease
         try {
@@ -184,6 +194,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         if (unopened != null || hasUnreadPointer) return
         try {
             writePointer(file, copy.info.id)
+            store.remove(Key.DAMAGED)
             stored?.remove()
         } catch (_: IOException) {
             // It is open all the same. A later check names it, or the next launch copies it again.
@@ -201,18 +212,18 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             OpenRelease.open(file, store, source, settings.layouts)
         }
 
-    /** Whether the last check was an hour ago or more. One noted in the future, by a clock since put right, counts as due. */
+    /** Whether the last check was an hour ago or more, or a day when its release could not be stored. One noted in the future, by a clock since put right, counts as due. */
     private fun isCheckDue(): Boolean {
-        val last =
+        val noted =
             try {
-                store.read(Key.CHECKED)?.let { jsonObject(it.decodeToString()).known("checked_at", ::double) }
+                store.read(Key.CHECKED)?.let { jsonObject(it.decodeToString()) }
             } catch (_: IOException) {
                 null
             } catch (_: JsonError) {
                 null
             } ?: return true
-        val elapsed = System.currentTimeMillis() - last
-        return elapsed < 0 || elapsed >= Places.CHECK_INTERVAL_MS
+        val elapsed = System.currentTimeMillis() - (noted.known("checked_at", ::double) ?: return true)
+        return elapsed < 0 || elapsed >= if (noted.opt("full") == true) Places.CHECK_INTERVAL_WHEN_FULL_MS else Places.CHECK_INTERVAL_MS
     }
 
     // Sharing a run
@@ -336,8 +347,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         // One that was stopped or could not fetch the manifest is not noted, or an app closed early, or opened
         // with no signal, would not check again for an hour.
         if (hasFetchedManifest && currentCoroutineContext().isActive) {
+            val full = if (result.reason == UpdateFailure.STORAGE || result.stored == false) ""","full":true""" else ""
             try {
-                store.write(Key.CHECKED, """{"checked_at":${System.currentTimeMillis()}}""".encodeToByteArray())
+                store.write(Key.CHECKED, """{"checked_at":${System.currentTimeMillis()}$full}""".encodeToByteArray())
             } catch (_: IOException) {
                 // Without it the next opening checks again, which is harmless.
             }
@@ -377,7 +389,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         }
         val open = current
         if (open != null) {
-            if (manifest.release.dataVersion == open.info.dataVersion && layout == open.info.layoutVersion) {
+            if (manifest.release.dataVersion == open.info.dataVersion && layout == open.info.layoutVersion && !open.isDamaged) {
                 storeAgain(open)
                 return answer(UpdateResult.Status.UP_TO_DATE)
             }
@@ -392,15 +404,15 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         val attempt = "${manifest.release.dataVersion} ${database.sha256}"
         var next: OpenRelease? = null
         var applyError: String? = null
-        if (open != null && open.info.layoutVersion == layout && recall(Key.APPLY_FAILED) != attempt) {
+        if (open != null && !open.isDamaged && open.info.layoutVersion == layout && recall(Key.APPLY_FAILED) != attempt) {
             val path = ChangesetPath.shortest(manifest.changesets, open.info.dataVersion, manifest.release.dataVersion)
             if (path != null && ChangesetPath.isWorthTaking(path, database)) {
                 try {
                     next = apply(path, home, open, manifest.release)
                 } catch (error: ApplyFailed) {
-                    // Changesets that fail to apply once fail the same way again.
                     applyError = error.message
-                    remember(Key.APPLY_FAILED, attempt)
+                    // Changesets that fail to apply once fail the same way again. One damaged on its way may not be next time.
+                    if (!error.isDownload) remember(Key.APPLY_FAILED, attempt)
                 }
             }
         }
@@ -432,6 +444,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         try {
             writePointer(release.file, release.info.id)
             hasUnreadPointer = false
+            store.remove(Key.DAMAGED)
             previous?.remove()
             if (isUnstored) letGoOfReplaced()
             unopened?.let { store.remove(it.file) }
@@ -483,19 +496,25 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         replaced = null
     }
 
-    private class ApplyFailed(message: String) : Exception(message)
+    private class ApplyFailed(message: String, val isDownload: Boolean = false) : Exception(message)
 
     /**
      * Downloads a path of changesets and applies them to a copy of the open
      * database, which is never written itself. Null when they did not lead to
-     * the manifest's release, and [ApplyFailed] when they did not apply.
+     * the manifest's release, and [ApplyFailed] when one was damaged or they did not apply.
      */
     private suspend fun apply(path: List<ChangesetEntry>, home: Downloads, open: OpenRelease, release: ReleaseId): OpenRelease? {
         val file = newDatabaseName()
         val unpacked = path.indices.map { "changeset-$file-$it.bin" }
         var applied: OpenRelease? = null
         try {
-            path.zip(unpacked).forEach { (entry, name) -> fetch(entry.file, home, name) }
+            try {
+                path.zip(unpacked).forEach { (entry, name) -> fetch(entry.file, home, name) }
+            } catch (error: Stop) {
+                // It would otherwise hold the app on its release until the manifest changes.
+                if (error.reason == UpdateFailure.CHECKSUM || error.reason == UpdateFailure.GUNZIP) throw ApplyFailed(describe(error), isDownload = true)
+                throw error
+            }
             step(UpdateFailure.STORAGE) { store.copy(open.file, file) }
             try {
                 store.apply(unpacked, file)
@@ -601,12 +620,38 @@ internal class Updater(private val store: FileStore, private val settings: Setti
                 body()
             } catch (error: Exception) {
                 // A downloader's own time limit is a cancellation too, but not of this run.
-                if (currentCoroutineContext().isActive) throw error as? Stop ?: Stop(reason, describe(error))
+                if (currentCoroutineContext().isActive) throw error as? Stop ?: Stop(if (isDiskFull(error)) UpdateFailure.STORAGE else reason, describe(error))
                 throw Stop(UpdateFailure.NETWORK, "the update was stopped")
             }
         if (!currentCoroutineContext().isActive) throw Stop(UpdateFailure.NETWORK, "the update was stopped")
         return value
     }
+
+    /** Whether an error, or one it came from, says the disk is full, whatever the step was. */
+    private fun isDiskFull(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(5).any { cause -> FULL.any { it in cause.message.orEmpty() } }
+
+    /** Remembers that a read found a release's file damaged, so that this launch's next check, and the next launch, replace it. */
+    fun noteDamage(release: OpenRelease) {
+        synchronized(release) {
+            if (release.isDamaged) return
+            release.isDamaged = true
+        }
+        if (current !== release) return
+        try {
+            // At once, as an app may not outlive the error it is about to get.
+            store.write(Key.DAMAGED, release.file.encodeToByteArray())
+        } catch (_: IOException) {
+            // The next read that meets the damage tries again after a restart.
+        }
+    }
+
+    private fun isNotedDamaged(file: String): Boolean =
+        try {
+            store.read(Key.DAMAGED)?.decodeToString() == file
+        } catch (_: IOException) {
+            false
+        }
 
     // The folder
 
@@ -678,6 +723,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
     private companion object {
         /** One lock for each folder, so what a closed `Places` is still ending never overlaps with one opened since. */
         val folderLocks = HashMap<String, Mutex>()
+
+        /** What Android's errors say when there is no room left, or none left for this app. */
+        val FULL = listOf("ENOSPC", "EDQUOT", "No space left")
 
         val DATABASE = Regex("ocdb-[A-Za-z0-9_-]+\\.db")
 

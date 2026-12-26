@@ -23,8 +23,8 @@ Then add `mavenLocal()` to your repositories, and:
 
 ```kotlin
 dependencies {
-    implementation("io.github.opencampingdb:places:0.1.0-beta.1")
-    implementation("io.github.opencampingdb:feedback:0.1.0-beta.1") // only to send feedback
+    implementation("io.github.opencampingdb:places:0.1.0-beta.2")
+    implementation("io.github.opencampingdb:feedback:0.1.0-beta.2") // only to send feedback
 }
 ```
 
@@ -80,9 +80,11 @@ The first launch unpacks it to the app's own folder, which takes a few seconds. 
 
 ## Updates
 
-With a copy on the device, `open` answers at once and then checks for a newer release without making you wait, at most once an hour. When there is one, it is swapped in and `onUpdate` hears of it: the same `Places` now answers from the new release, so show it again. With no copy at all, `open` downloads the whole database and waits for it.
+With a copy on the device, `open` answers at once and then checks for a newer release without making you wait, at most once an hour, or a day after a check that could not store its release. When there is one, it is swapped in and `onUpdate` hears of it: the same `Places` now answers from the new release, so show it again. With no copy at all, `open` downloads the whole database and waits for it.
 
-An update usually downloads a few kilobytes of changes (a changeset), applies them to a copy of the database and checks the result. When there is no path of changesets from the open release, or they do not apply, it downloads the whole database. The open copy is never written while the app reads it, and stays until the new one has been checked. So an update needs room for a second copy, about 165 MB, for a moment, and about 190 MB when it downloads the whole database.
+An update usually downloads a few kilobytes of changes (a changeset), applies them to a copy of the database and checks the result. When there is no path of changesets from the open release, or one is damaged or does not apply, it downloads the whole database. The open copy is never written while the app reads it, and stays until the new one has been checked. So an update needs room for a second copy, about 165 MB, for a moment, and about 190 MB when it downloads the whole database.
+
+When a read finds the copy on the device damaged, it throws, and the next `update()` or launch that checks downloads the whole database again, or takes the one shipped in the app when it is the same release.
 
 Call `places.update()` to check at any time, such as from a daily `WorkManager` job in the app's own process that uses the same `Places`. Once a day is plenty. It never throws, except when its coroutine is cancelled: it answers an `UpdateResult`.
 
@@ -109,12 +111,13 @@ Every screen that shows Open Camping DB data, including a map, a list or a place
 | `folder` | `opencampingdb` in `context.noBackupFilesDir` | Where the release is kept. Pass one used for nothing else: the package removes its own leftovers there (files named `ocdb-*.db`, `download-*` and `changeset-*`). Keep one `Places` per folder at a time, in one process. A folder of your own is in the device's backups unless you leave it out of them. |
 | `bundled` | none | A release shipped in the app. The newer of it and the stored copy opens: the stored one when either's time cannot be read. |
 | `checksForUpdates` | `true` | Whether to check after opening. With `false`, nothing is fetched unless there is no copy at all. |
+| `downloadsWhenMissing` | `true` | Whether to download the latest release when there is no copy at all. With `false`, `open` throws an `OpenException` whose `isNoCopy` is true instead. With `checksForUpdates` `false` too, `open` makes no request. |
 | `manifestUrl` | the latest release's manifest | Must be https. |
 | `downloader` | `HttpDownloader()` | Makes the requests. Pass your own `ReleaseDownloader` to use your app's networking, or to wait for Wi-Fi. |
 | `rewriteUrl` | none | Changes each data file's url before it is fetched, for example to go through your own server. Must answer a valid https url. |
 | `onUpdate` | none | Called on no particular thread each time a check finishes. |
 
-It throws `OpenException` when there is no copy and none could be downloaded, with a `reason`, or with `isFormatUnsupported` true when the latest release needs a newer version of this package.
+It throws `OpenException` when there is no copy and none could be, or was to be, downloaded, with a `reason`, or with `isNoCopy` true, or with `isFormatUnsupported` true when the latest release needs a newer version of this package.
 
 ### `Places`
 
@@ -138,7 +141,7 @@ The calls that read places may be made from any thread, and block while they rea
 val found = places.search("lake epp", near = Location(-36.9, 144.6))
 ```
 
-Every word typed must start a word of the place's name, Label, kind, suburb, nearest town or state, in any order, so "dump point broome" finds the dump points there. Capitals, accents and punctuation do not matter, and "Mt" finds "Mount". A match on the whole name comes first, then a name that starts with the text, a name with every word in it, a Label, and the rest. With `near`, the nearest of matches as good as each other comes first.
+Every word typed must start a word of the place's name, Label, kind, suburb, nearest town or state, in any order, so "dump point broome" finds the dump points there. Capitals, accents and punctuation do not matter, "Mt" finds "Mount", and "BIG4" finds "Big 4". A match on the whole name comes first, then a name that starts with the text, a name with every word in it, a Label, and the rest. With `near`, the nearest of matches as good as each other comes first.
 
 The first search of a release reads the words of every place, which can take a few seconds on a phone. Later ones are quick, so make one as the search screen opens: `places.search("a", limit = 1)`.
 
@@ -153,7 +156,7 @@ Kinds, sources and other lists may gain values in any release. Each is a class t
 ## What is checked
 
 - Every download is checked against the size and SHA-256 in the manifest before it is used.
-- The database and changesets are fetched only from the release downloads the manifest's database is in: https, the same host, and under the same path. Redirects are followed only to https. A changeset listed anywhere else is ignored. Trust in the manifest itself rests on its https address.
+- The database and changesets are fetched only from the release downloads the manifest's database is in: https, the same host, and under the same path. Redirects are followed only to https. No cookies are kept or sent, unless the app has set a default `CookieHandler`, which Android then uses for every such request. A changeset listed anywhere else is ignored. Trust in the manifest itself rests on its https address.
 - A changeset is applied only when every change finds the exact row it was made from, in one transaction, on a copy.
 - A release of a newer `format_version` than the package reads, or of another database layout, is refused, and the last good copy stays open.
 

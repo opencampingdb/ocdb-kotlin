@@ -111,14 +111,19 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
 
         /**
          * Adds the words of a text: lower case, without accents or
-         * apostrophes, and "Mt" as "mount", which signs and maps write both ways.
+         * apostrophes, and "Mt" as "mount" and "BIG4" as "big 4", which signs and maps write both ways.
          */
         fun fold(text: String) {
             var start = -1
             fun end() {
-                if (size - start == 2 && start >= 0 && bytes[start] == 'm'.code.toByte() && bytes[start + 1] == 't'.code.toByte()) {
+                fun isWord(word: ByteArray) = size - start == word.size && word.indices.all { bytes[start + it] == word[it] }
+                if (start >= 0 && isWord(MT)) {
                     size = start
                     add(MOUNT)
+                } else if (start >= 0 && isWord(BIG4)) {
+                    size -= 1
+                    add(SPACE.toInt())
+                    add('4'.code)
                 }
                 start = -1
             }
@@ -244,6 +249,8 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
         /** Without any so long that Android could not read its row, which would stop the search of every other place. */
         val COLUMNS = listOf("id", "kind", "\"group\"", "lat", "lon", "name").joinToString { "CASE WHEN length($it) <= 10000 THEN $it END" }
         private const val SPACE = ' '.code.toByte()
+        private val MT = "mt".encodeToByteArray()
+        private val BIG4 = "big4".encodeToByteArray()
         private val MOUNT = "mount".encodeToByteArray()
 
         /** What people type and sign writers paint for an apostrophe. */

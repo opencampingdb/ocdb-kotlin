@@ -30,7 +30,10 @@ public interface ReleaseDownloader {
     public suspend fun download(url: String, file: File)
 }
 
-/** Downloads with [HttpURLConnection]. */
+/**
+ * Downloads with [HttpURLConnection]. That keeps and sends no cookies unless
+ * the app has set a default `java.net.CookieHandler`, which it then uses for these requests too.
+ */
 public class HttpDownloader : ReleaseDownloader {
     override suspend fun fetch(url: String): ByteArray {
         val bytes = ByteArrayOutputStream()

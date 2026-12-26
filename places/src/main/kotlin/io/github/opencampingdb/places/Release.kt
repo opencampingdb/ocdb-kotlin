@@ -163,6 +163,9 @@ internal object ChangesetPath {
     /** The most changesets one update applies. A longer path downloads the whole database instead. */
     const val LONGEST = 50
 
+    /** The most bytes the changesets of one update may unpack to. They usually come to a few MB. */
+    const val LARGEST = 64L shl 20
+
     private class Step(val via: ChangesetEntry?, val notDaily: Int)
 
     /**
@@ -195,12 +198,19 @@ internal object ChangesetPath {
     /**
      * Whether a path is worth applying rather than downloading the whole
      * database: 1 to [LONGEST] files, fewer bytes to download than the
-     * database, and, when the manifest gives every size, fewer bytes unpacked.
+     * database, and, by the sizes the manifest must give, fewer bytes unpacked and at most [LARGEST].
      */
     fun isWorthTaking(path: List<ChangesetEntry>, insteadOf: ManifestFile): Boolean {
         if (path.size !in 1..LONGEST) return false
         if (path.sumOf { it.file.bytes } >= insteadOf.bytes) return false
-        val sizes = path.mapNotNull { it.file.unpackedBytes }
-        return insteadOf.unpackedBytes == null || sizes.size < path.size || sizes.sum() < insteadOf.unpackedBytes
+        var unpacked = 0L
+        for (entry in path) {
+            // One whose size is not given could be of any.
+            val size = entry.file.unpackedBytes ?: return false
+            // Before it is added, so no sum of sizes overflows.
+            if (size > LARGEST - unpacked) return false
+            unpacked += size
+        }
+        return insteadOf.unpackedBytes == null || unpacked < insteadOf.unpackedBytes
     }
 }
