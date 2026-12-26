@@ -19,7 +19,7 @@ import kotlin.time.Duration
 /**
  * The queue, and every request to an intake: the part both clients share.
  *
- * It follows `client.ts` of `@opencampingdb/feedback` step for step, down to
+ * It follows `client.ts` of `@opencampingdb/ocdb-js/feedback` step for step, down to
  * the stored queue's fields, so both settle every answer the same way. A
  * change to one goes in the other.
  *

@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.encoding.Base64
 import kotlin.time.Duration.Companion.seconds
 
-/** What `@opencampingdb/feedback` answers. Another file of cases can be given to the tests on the JVM. */
+/** What `@opencampingdb/ocdb-js/feedback` answers. Another file of cases can be given to the tests on the JVM. */
 internal val vectors: Json? by lazy {
     val given = System.getenv("OCDB_VECTORS")
     Json.read(if (given.isNullOrEmpty()) Memory::class.java.getResource("/fixtures/vectors.json")!!.readText() else File(given).readText())

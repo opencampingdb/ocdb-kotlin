@@ -9,7 +9,7 @@ import org.junit.runner.RunWith
 import java.util.Date
 import kotlin.io.encoding.Base64
 
-/** What `@opencampingdb/feedback` answers, written by `scripts/make-feedback-vectors.mjs` of ocdb-swift. */
+/** What `@opencampingdb/ocdb-js/feedback` answers, written by `scripts/make-feedback-vectors.mjs` of ocdb-swift. */
 @RunWith(AndroidJUnit4::class)
 class VectorTests {
     /** Holds `answer` to every case of a table, and shows the first few that differ. */

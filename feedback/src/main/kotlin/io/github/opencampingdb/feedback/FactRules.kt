@@ -2,7 +2,7 @@ package io.github.opencampingdb.feedback
 
 /**
  * The facts that can be sent, with the check for each value (`FACTS` and
- * `OWNER_FACTS` of `@opencampingdb/feedback`).
+ * `OWNER_FACTS` of `@opencampingdb/ocdb-js/feedback`).
  */
 internal object FactRules {
     val SITE_FEATURES = listOf(
