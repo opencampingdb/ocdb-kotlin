@@ -1,0 +1,8 @@
+.gradle/
+.idea/
+.kotlin/
+build/
+local.properties
+*.iml
+# The release the example ships: scripts/BundleRelease.java downloads it.
+examples/nearby/src/main/assets/
