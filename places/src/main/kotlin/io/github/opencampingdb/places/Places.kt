@@ -249,7 +249,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
          * @param manifestUrl The manifest to follow. Must be https.
          * @param downloader Makes the requests. Defaults to [HttpDownloader].
          * @param rewriteUrl Changes a data file's url before it is fetched, for
-         *   example to go through your own server. The result must be https. The
+         *   example to go through your own server. The result must be a valid https url. The
          *   manifest's own url for the file is checked first, and what is downloaded is always checked against the manifest.
          * @param onUpdate Called with the result each time a check finishes, the
          *   one opening starts included, but not the download that opening waits

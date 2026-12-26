@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -348,7 +349,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         UpdateResult(status, current?.info?.dataVersion.orEmpty(), reason, stored, message)
 
     private suspend fun check(): UpdateResult {
-        val text = step(UpdateFailure.NETWORK) { settings.downloader.fetch(settings.manifestUrl) }.decodeToString()
+        val text = step(UpdateFailure.NETWORK) { detached { settings.downloader.fetch(settings.manifestUrl) } }.decodeToString()
         hasFetchedManifest = true
         val manifest =
             try {
@@ -531,11 +532,12 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         val space = store.space()
         if (space < needed) throw Stop(UpdateFailure.STORAGE, "the database needs $needed bytes and $space are free")
         val file = newDatabaseName()
+        var opened: OpenRelease? = null
         try {
             fetch(database, home, file)
             try {
                 val next = openDatabase(file, ReleaseInfo.Source.DOWNLOAD)
-                if (next.info.dataVersion == manifest.release.dataVersion) return next
+                if (next.info.dataVersion == manifest.release.dataVersion) return next.also { opened = it }
                 next.retire()
                 throw ReleaseError(ReleaseError.Problem.PARSE, "the downloaded database holds ${next.info.dataVersion}, the manifest names ${manifest.release.dataVersion}")
             } catch (error: ReleaseError) {
@@ -547,9 +549,8 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             } catch (error: SQLiteException) {
                 throw Stop(UpdateFailure.PARSE, "the downloaded database could not be read: ${describe(error)}")
             }
-        } catch (error: Exception) {
-            store.remove(file)
-            throw error
+        } finally {
+            if (opened == null) store.remove(file)
         }
     }
 
@@ -561,7 +562,7 @@ internal class Updater(private val store: FileStore, private val settings: Setti
         if (!isHttps(url)) throw Stop(UpdateFailure.MANIFEST, "${entry.file} url is not https")
         val packed = "download-$name.gz"
         try {
-            step(UpdateFailure.NETWORK) { settings.downloader.download(url, store.path(packed)) }
+            step(UpdateFailure.NETWORK) { detached { settings.downloader.download(url, store.path(packed)) } }
             val (bytes, sha256) = step(UpdateFailure.STORAGE) { store.check(packed) }
             if (bytes != entry.bytes) throw Stop(UpdateFailure.CHECKSUM, "${entry.file} is $bytes bytes, the manifest says ${entry.bytes}")
             if (sha256 != entry.sha256) throw Stop(UpdateFailure.CHECKSUM, "${entry.file} has SHA-256 $sha256, the manifest says ${entry.sha256}")
@@ -576,6 +577,20 @@ internal class Updater(private val store: FileStore, private val settings: Setti
             }
         } finally {
             store.remove(packed)
+        }
+    }
+
+    /**
+     * Runs a request so that cancelling ends the wait at once, even when its
+     * thread is blocked, in a look-up of a host's name say. Otherwise a
+     * `Places` opened after one was closed would wait for that thread.
+     */
+    private suspend fun <T> detached(request: suspend () -> T): T {
+        val running = CoroutineScope(Dispatchers.IO).async { request() }
+        try {
+            return running.await()
+        } finally {
+            running.cancel()
         }
     }
 

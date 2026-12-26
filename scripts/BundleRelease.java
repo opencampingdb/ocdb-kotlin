@@ -12,6 +12,10 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
@@ -42,7 +46,8 @@ public class BundleRelease {
         }
         Path folder = Path.of(arguments[0]);
         // Not in the app's folder, so what fails its checks is never in reach of a build.
-        Path temporary = Files.createTempFile("ocdb-bundle", ".gz");
+        Path workspace = Files.createTempDirectory("ocdb-bundle");
+        Path temporary = workspace.resolve("ocdb.sqlite.gz");
         boolean succeeded = false;
         try {
             byte[] manifest = get(MANIFEST, HttpResponse.BodyHandlers.ofByteArray());
@@ -70,13 +75,24 @@ public class BundleRelease {
             System.err.println("the release was not written: " + error);
         } finally {
             Files.deleteIfExists(temporary);
+            Files.deleteIfExists(workspace);
         }
         // Not above, as it would skip the clearing up.
         if (!succeeded) System.exit(1);
     }
 
     private static <T> T get(URI url, HttpResponse.BodyHandler<T> body) throws IOException, InterruptedException {
-        HttpResponse<T> response = client.send(HttpRequest.newBuilder(url).timeout(Duration.ofMinutes(5)).build(), body);
+        // The request's own timeout would end once the headers came, and a download can stall after them.
+        CompletableFuture<HttpResponse<T>> sent = client.sendAsync(HttpRequest.newBuilder(url).build(), body);
+        HttpResponse<T> response;
+        try {
+            response = sent.get(10, TimeUnit.MINUTES);
+        } catch (ExecutionException error) {
+            throw new IOException(url + ": " + error.getCause());
+        } catch (TimeoutException error) {
+            sent.cancel(true);
+            throw new IOException(url + " took over ten minutes");
+        }
         if (response.statusCode() != 200) throw new IOException(url + ": HTTP " + response.statusCode());
         return response.body();
     }

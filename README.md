@@ -24,13 +24,13 @@ The package adds the `INTERNET` permission to your app, and needs no shrinker ru
 
 ### Android 7.0
 
-GitHub's downloads use certificates from Let's Encrypt, whose root Android trusts only from 7.1.1. On Android 7.0 (API 24) an app can open the release it ships, but downloads fail until it trusts that root for GitHub's downloads. The package holds a configuration that does, which changes nothing for other hosts. If your app takes API 24, name it in your manifest:
+GitHub's downloads use certificates from Let's Encrypt, whose root Android trusts only from 7.1.1. On Android 7.0 (API 24) an app can open the release it ships, but downloads fail until it trusts that root for GitHub's downloads. The package holds a configuration that does, for those downloads alone. If your app takes API 24, name it in your manifest:
 
 ```xml
 <application android:networkSecurityConfig="@xml/ocdb_network_security_config">
 ```
 
-An app with a configuration of its own can copy the `domain-config` from [that file](places/src/main/res/xml/ocdb_network_security_config.xml) into it.
+Once an app names a configuration, Android ignores `android:usesCleartextTraffic`. An app that sets that to allow plain http, or has a configuration of its own, should keep its own and copy the `domain-config` from [that file](places/src/main/res/xml/ocdb_network_security_config.xml) into it, with `cleartextTrafficPermitted="true"` in its `base-config` if it needs plain http.
 
 ## Quickstart
 
@@ -103,7 +103,7 @@ Every screen that shows Open Camping DB data, including a map, a list or a place
 | `checksForUpdates` | `true` | Whether to check after opening. With `false`, nothing is fetched unless there is no copy at all. |
 | `manifestUrl` | the latest release's manifest | Must be https. |
 | `downloader` | `HttpDownloader()` | Makes the requests. Pass your own `ReleaseDownloader` to use your app's networking, or to wait for Wi-Fi. |
-| `rewriteUrl` | none | Changes each data file's url before it is fetched, for example to go through your own server. |
+| `rewriteUrl` | none | Changes each data file's url before it is fetched, for example to go through your own server. Must answer a valid https url. |
 | `onUpdate` | none | Called on no particular thread each time a check finishes. |
 
 It throws `OpenException` when there is no copy and none could be downloaded, with a `reason`, or with `isFormatUnsupported` true when the latest release needs a newer version of this package.

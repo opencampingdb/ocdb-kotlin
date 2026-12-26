@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
@@ -666,6 +667,28 @@ class UpdateTests {
             assertEquals(first.folder.expected(), first.folder.files)
             assertEquals(dataVersion(1), again.dataVersion)
             assertEquals(updated(2), again.update())
+        }
+    }
+
+    @Test fun opensAtOnceAfterOneThatIsStuckWasClosed() = test {
+        val first = opened()
+        val isAsked = AtomicBoolean()
+        val stuck = object : ReleaseDownloader {
+            // As a look-up of a host's name does, this takes no notice of being cancelled.
+            override suspend fun fetch(url: String): ByteArray {
+                isAsked.set(true)
+                Thread.sleep(3000)
+                return ByteArray(0)
+            }
+
+            override suspend fun download(url: String, file: File) = Unit
+        }
+        val places = Places.open({ FileStore(first.folder.file) }, Updater.Settings(null, MANIFEST_URL, null, stuck, null), false)
+        coroutineScope {
+            launch { places.update() }
+            eventually { isAsked.get() }
+            places.close()
+            withTimeout(1500) { launch(first.folder, first.server) }
         }
     }
 

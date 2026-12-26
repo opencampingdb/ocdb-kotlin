@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "com.example.nearby"
-    compileSdk = 37
+    // This Compose needs a minor version of the platform.
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         applicationId = "com.example.nearby"
         minSdk = 24
