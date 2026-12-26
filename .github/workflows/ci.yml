@@ -70,7 +70,8 @@ jobs:
           # The emulator wants 7.4 GB free, which the runner does not always have.
           sudo rm -rf /opt/hostedtoolcache/CodeQL /usr/share/dotnet /usr/share/swift
           df -h "$ANDROID_AVD_HOME"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          # With the one core it takes unless told, Android 16 is too slow for its own watchdog, which then restarts it.
+          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores "$(nproc)" > emulator.log 2>&1 &
           emulator=$!
           until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do
             if [ $SECONDS -gt 700 ] || ! kill -0 $emulator; then
