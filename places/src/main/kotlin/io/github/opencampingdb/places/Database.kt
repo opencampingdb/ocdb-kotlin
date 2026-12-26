@@ -15,7 +15,11 @@ internal fun openDatabase(file: File, readOnly: Boolean): SQLiteDatabase {
     // Android's own handler deletes a file it finds damaged. What happens to a file here is the updater's to say.
     val database = SQLiteDatabase.openDatabase(file.path, null, flags, DatabaseErrorHandler { })
     // Android 9 and later may turn write-ahead logging on, which would stay with the file and leave others beside it.
-    if (!readOnly) database.disableWriteAheadLogging()
+    if (!readOnly) {
+        database.disableWriteAheadLogging()
+        // Some versions keep an empty journal beside the file once a write is done.
+        database.rows("PRAGMA journal_mode = DELETE") { }
+    }
     return database
 }
 
