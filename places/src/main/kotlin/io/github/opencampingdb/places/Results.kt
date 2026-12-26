@@ -124,3 +124,31 @@ public class NearbyPlace internal constructor(public val place: Place, public va
 
     override fun toString(): String = "NearbyPlace(place=$place, distanceKm=$distanceKm)"
 }
+
+/** A place a search found. */
+public class FoundPlace internal constructor(
+    public val place: Place,
+    /** How far it is from the point the search was given, or null when it was given none. */
+    public val distanceKm: Double?,
+) {
+    override fun equals(other: Any?): Boolean = other is FoundPlace && place == other.place && distanceKm == other.distanceKm
+
+    override fun hashCode(): Int = 31 * place.hashCode() + distanceKm.hashCode()
+
+    override fun toString(): String = "FoundPlace(place=$place, distanceKm=$distanceKm)"
+}
+
+/** A place near a route. */
+public class RoutePlace internal constructor(
+    public val place: Place,
+    /** How far it is from the nearest point of the route, in a straight line. */
+    public val distanceKm: Double,
+    /** How far along the route that point is, from the route's start. */
+    public val alongKm: Double,
+) {
+    override fun equals(other: Any?): Boolean = other is RoutePlace && place == other.place && distanceKm == other.distanceKm && alongKm == other.alongKm
+
+    override fun hashCode(): Int = 31 * (31 * place.hashCode() + distanceKm.hashCode()) + alongKm.hashCode()
+
+    override fun toString(): String = "RoutePlace(place=$place, distanceKm=$distanceKm, alongKm=$alongKm)"
+}

@@ -25,4 +25,9 @@ private object Readme {
         }
         return places
     }
+
+    fun search(places: Places): List<FoundPlace> {
+        val found = places.search("lake epp", near = Location(-36.9, 144.6))
+        return found + places.search("a", limit = 1)
+    }
 }

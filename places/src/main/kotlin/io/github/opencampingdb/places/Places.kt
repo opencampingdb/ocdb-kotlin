@@ -64,9 +64,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * @throws PlacesException when the database or the place's record cannot be read.
      */
     public operator fun get(id: String): Place? =
-        read { database ->
-            val now = resolve(database, id) ?: return null
-            val row = row(database, now) ?: return null
+        read { release ->
+            val now = resolve(release.database, id) ?: return null
+            val row = row(release.database, now) ?: return null
             // Not null, which says the place was removed.
             Place.fromRecord(row.record ?: throw PlacesException("the record of $now is not text that can be read"))
         }
@@ -77,7 +77,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      *
      * @throws PlacesException when the database cannot be read.
      */
-    public fun resolveId(id: String): String? = read { resolve(it, id) }
+    public fun resolveId(id: String): String? = read { resolve(it.database, id) }
 
     /**
      * Places within a distance of a point, nearest first. One whose record
@@ -96,30 +96,104 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         require(limit >= 0) { "near: limit must be 0 or more" }
         if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
 
-        val sql = StringBuilder("SELECT id, lat, lon FROM places WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?")
-        val wanted = ArrayList<String>()
-        for ((column, values) in listOf("kind" to kinds, "\"group\"" to groups)) {
-            if (values == null) continue
-            sql.append(" AND $column IN (${values.joinToString(", ") { "?" }})")
-            values.mapTo(wanted) { it.value }
-        }
-        return read { database ->
+        return read { release ->
             // By id, as a place on longitude 180 can be in both boxes.
             val found = HashMap<String, Double>()
-            for (box in Geometry.boxes(latitude, longitude, radiusKm)) {
-                query(database, sql.toString(), listOf(box.south, box.north, box.west, box.east) + wanted) { row ->
-                    val id = row.textOrNull(0)
-                    val lat = row.doubleOrNull(1)
-                    val lon = row.doubleOrNull(2)
-                    if (id != null && lat != null && lon != null) {
-                        val distance = Geometry.distanceKm(latitude, longitude, lat, lon)
-                        if (distance <= radiusKm) found[id] = distance
-                    }
-                }
+            locate(release.database, latitude, longitude, radiusKm, kinds, groups) { id, location ->
+                val distance = Geometry.distanceKm(latitude, longitude, location.lat, location.lon)
+                if (distance <= radiusKm) found[id] = distance
             }
             // Sorted on distances and ids alone, so only the records of the places returned are read.
             found.entries.sortedWith(compareBy({ it.value }, { it.key })).asSequence()
-                .mapNotNull { (id, distance) -> row(database, id)?.record?.let(::readable)?.let { NearbyPlace(it, distance) } }
+                .mapNotNull { (id, distance) -> readable(release.database, id)?.let { NearbyPlace(it, distance) } }
+                .take(limit).toList()
+        }
+    }
+
+    /**
+     * Places near a route, in the order a traveller passes them. A place is
+     * given once, at the point of the route nearest to it, the first when the
+     * route comes as near again. One whose record cannot be read, which no
+     * release should hold, is left out.
+     *
+     * It takes longer the more points the route has and the wider `withinKm` is.
+     *
+     * @param route The route's points in the order of travel: the detailed line
+     *   a routing service answers, not only the towns on the way, as between
+     *   two points the route is taken to run straight. One point is a route too.
+     * @param withinKm How far from the route to look, in kilometres in a straight line.
+     * @param fromKm Look only at the route from this far along it, such as how far the traveller has come.
+     * @param kinds Only these kinds. Null means every kind.
+     * @param groups Only these groups. Null means every group.
+     * @param limit The most places to return.
+     * @throws IllegalArgumentException when the route has no points, or a number is out of range.
+     * @throws PlacesException when the database cannot be read.
+     */
+    public fun along(
+        route: List<Location>,
+        withinKm: Double = 5.0,
+        fromKm: Double = 0.0,
+        kinds: Set<Kind>? = null,
+        groups: Set<PlaceGroup>? = null,
+        limit: Int = 100,
+    ): List<RoutePlace> {
+        // A copy, which another thread cannot change after the checks.
+        val points = route.toList()
+        require(points.isNotEmpty()) { "along: route must have at least one point" }
+        require(points.all { it.isOnEarth }) { "along: each point's lat must be between -90 and 90 and lon between -180 and 180" }
+        require(withinKm >= 0 && withinKm.isFinite()) { "along: withinKm must be a number 0 or more" }
+        require(fromKm >= 0 && fromKm.isFinite()) { "along: fromKm must be a number 0 or more" }
+        require(limit >= 0) { "along: limit must be 0 or more" }
+        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+
+        val line = Route(points, withinKm, fromKm)
+        return read { release ->
+            val found = HashMap<String, Route.Nearest>()
+            for (part in line.parts) {
+                locate(release.database, part.centre.lat, part.centre.lon, part.radiusKm, kinds, groups) { id, location ->
+                    val nearest = line.nearest(location, part)
+                    val before = found[id]
+                    if (nearest.distanceKm <= withinKm && (before == null || nearest.isNearerThan(before))) found[id] = nearest
+                }
+            }
+            found.entries.sortedWith(compareBy({ it.value.alongKm }, { it.value.distanceKm }, { it.key })).asSequence()
+                .mapNotNull { (id, nearest) -> readable(release.database, id)?.let { RoutePlace(it, nearest.distanceKm, nearest.alongKm) } }
+                .take(limit).toList()
+        }
+    }
+
+    /**
+     * Places by name, best match first.
+     *
+     * Every word of `text` must start a word of the place's name, Label, kind,
+     * suburb, nearest town or state, in any order: "lake epp", "dump point
+     * broome". Capitals, accents and punctuation do not matter, and "Mt" finds
+     * "Mount". A match on the name comes before the others, and one that
+     * starts with the text before that.
+     *
+     * The first search of each release reads the words of every place, which
+     * can take a few seconds on a phone and some 30 MB of memory. Later
+     * searches are quick. A search made as the screen opens gets it done early.
+     *
+     * @param text What the person typed. With no letters or digits in it, nothing is found.
+     * @param near Of matches as good as each other, the nearest to this point comes first. Null sorts them by name.
+     * @param kinds Only these kinds. Null means every kind.
+     * @param groups Only these groups. Null means every group.
+     * @param limit The most places to return.
+     * @throws IllegalArgumentException when a number is out of range.
+     * @throws PlacesException when the database cannot be read.
+     */
+    public fun search(text: String, near: Location? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 20): List<FoundPlace> {
+        require(near == null || near.isOnEarth) { "search: lat must be between -90 and 90 and lon between -180 and 180" }
+        require(limit >= 0) { "search: limit must be 0 or more" }
+        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+
+        return read { release ->
+            release.searchIndex { index(release.database) }.search(text, near, kinds, groups).asSequence()
+                .mapNotNull { found ->
+                    query(release.database, "SELECT $RECORD FROM places WHERE rowid = ?", listOf(found.row)) { it.textOrNull(0) }
+                        .firstOrNull()?.let(::readable)?.let { FoundPlace(it, found.distanceKm) }
+                }
                 .take(limit).toList()
         }
     }
@@ -129,7 +203,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      *
      * @throws PlacesException when the database cannot be read.
      */
-    public fun count(): Int = read { database -> query(database, "SELECT count(*) FROM places") { it.getInt(0) }.first() }
+    public fun count(): Int = read { query(it.database, "SELECT count(*) FROM places") { it.getInt(0) }.first() }
 
     /**
      * Every place, by id.
@@ -152,15 +226,8 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      */
     public fun forEach(action: (Place) -> Unit) {
         // The release is held throughout, so an update cannot take it away half way.
-        read { database ->
-            // By rowid, which always moves on, whatever a damaged id holds.
-            var last = Long.MIN_VALUE
-            while (true) {
-                // A few at a time, and read into places afterwards, so other threads' calls get their turn on the connection.
-                val rows = query(database, "SELECT rowid, $RECORD FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", listOf(last)) { it.getLong(0) to it.textOrNull(1) }
-                last = rows.lastOrNull()?.first ?: return
-                for ((_, record) in rows) record?.let(::readable)?.let(action)
-            }
+        read { release ->
+            pages(release.database, RECORD, { it.textOrNull(1) }) { records -> for (record in records) record?.let(::readable)?.let(action) }
         }
     }
 
@@ -169,13 +236,13 @@ public class Places private constructor(private val updater: Updater) : Closeabl
     private fun open(): OpenRelease = updater.current ?: throw IllegalStateException("the places were closed")
 
     /** Runs `use` on the open release, which stays open until it is done. */
-    private inline fun <T> read(use: (SQLiteDatabase) -> T): T {
+    private inline fun <T> read(use: (OpenRelease) -> T): T {
         while (true) {
             val release = open()
             // One that has just been replaced: the new one is there by now.
             if (!release.acquire()) continue
             try {
-                return use(release.database)
+                return use(release)
             } finally {
                 release.release()
             }
@@ -192,6 +259,58 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             // What Android 7 and 8 throw for a row they cannot fit in memory.
             throw PlacesException("the database could not be read: ${error.message}", error)
         }
+
+    /** Every row of the places, a few at a time, so other threads' calls get their turn on the connection. */
+    private fun <T> pages(database: SQLiteDatabase, columns: String, read: (Cursor) -> T, use: (List<T>) -> Unit) {
+        // By rowid, which always moves on, whatever a damaged id holds.
+        var last = Long.MIN_VALUE
+        while (true) {
+            val rows = query(database, "SELECT rowid, $columns FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", listOf(last)) { it.getLong(0) to read(it) }
+            last = rows.lastOrNull()?.first ?: return
+            use(rows.map { it.second })
+        }
+    }
+
+    private fun index(database: SQLiteDatabase): SearchIndex {
+        val index = SearchIndex.Builder()
+        pages(database, "${SearchIndex.COLUMNS}, $RECORD", index::add) { }
+        return index.build()
+    }
+
+    private val Location.isOnEarth get() = lat in -90.0..90.0 && lon in -180.0..180.0
+
+    /**
+     * Calls `use` with each place in the boxes around a circle: every one in
+     * the circle, and some that are not. A place on longitude 180 can come twice.
+     */
+    private fun locate(
+        database: SQLiteDatabase,
+        latitude: Double,
+        longitude: Double,
+        radiusKm: Double,
+        kinds: Set<Kind>?,
+        groups: Set<PlaceGroup>?,
+        use: (String, Location) -> Unit,
+    ) {
+        val sql = StringBuilder("SELECT id, lat, lon FROM places WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?")
+        val wanted = ArrayList<String>()
+        for ((column, values) in listOf("kind" to kinds, "\"group\"" to groups)) {
+            if (values == null) continue
+            // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a wide circle.
+            sql.append(" AND ${if (radiusKm < 300) "+" else ""}$column IN (${values.joinToString(", ") { "?" }})")
+            values.mapTo(wanted) { it.value }
+        }
+        for (box in Geometry.boxes(latitude, longitude, radiusKm)) {
+            query(database, sql.toString(), listOf(box.south, box.north, box.west, box.east) + wanted) { row ->
+                val id = row.textOrNull(0)
+                val lat = row.doubleOrNull(1)
+                val lon = row.doubleOrNull(2)
+                if (id != null && lat != null && lon != null) use(id, Location(lat, lon))
+            }
+        }
+    }
+
+    private fun readable(database: SQLiteDatabase, id: String): Place? = row(database, id)?.record?.let(::readable)
 
     private fun resolve(database: SQLiteDatabase, id: String): String? {
         if (query(database, "SELECT 1 FROM places WHERE id = ?", listOf(id)) { }.isNotEmpty()) return id
