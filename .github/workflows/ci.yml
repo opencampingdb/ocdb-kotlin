@@ -25,7 +25,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - run: ./gradlew :places:testDebugUnitTest :places:lintRelease :places:publishToMavenLocal
+      - run: ./gradlew :places:testDebugUnitTest :feedback:testDebugUnitTest :places:lintRelease :feedback:lintRelease publishToMavenLocal
       - name: Download the release the example ships
         run: java scripts/BundleRelease.java examples/nearby/src/main/assets/ocdb
       - name: Build the example, shrunk
@@ -59,7 +59,7 @@ jobs:
       - name: Build the tests
         run: |
           java scripts/BundleRelease.java examples/nearby/src/main/assets/ocdb
-          ./gradlew :places:assembleDebugAndroidTest :examples:nearby:assembleDebug :examples:nearby:assembleDebugAndroidTest
+          ./gradlew :places:assembleDebugAndroidTest :feedback:assembleDebugAndroidTest :examples:nearby:assembleDebug :examples:nearby:assembleDebugAndroidTest
       - name: Start the emulator
         run: |
           sudo chmod 666 /dev/kvm
@@ -79,7 +79,7 @@ jobs:
             fi
             sleep 2
           done
-      - run: ./gradlew :places:connectedDebugAndroidTest :examples:nearby:connectedDebugAndroidTest
+      - run: ./gradlew :places:connectedDebugAndroidTest :feedback:connectedDebugAndroidTest :examples:nearby:connectedDebugAndroidTest
       - name: Show what failed
         if: failure()
         run: find . -path '*androidTest-results*' -name '*.xml' -exec grep -h -A 25 '<failure' {} + | head -300

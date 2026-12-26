@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- For the server the transport's tests start on the device itself. -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>
