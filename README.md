@@ -4,8 +4,8 @@ Two packages for Android apps, of the same version:
 
 | Package | | In JavaScript |
 | --- | --- | --- |
-| `places` | Reads [Open Camping DB](https://github.com/opencampingdb/data) releases | [`@opencampingdb/places`](https://github.com/opencampingdb/places-js) |
-| `feedback` | Sends reports, reviews, checks and photos: see [Send feedback](#send-feedback) | [`@opencampingdb/feedback`](https://github.com/opencampingdb/feedback-engine/tree/main/packages/sdk) |
+| `places` | Reads [Open Camping DB](https://github.com/opencampingdb/data) releases | [`@opencampingdb/ocdb-js/places`](https://github.com/opencampingdb/ocdb-js/blob/main/docs/places.md) |
+| `feedback` | Sends reports, reviews, checks and photos: see [Send feedback](#send-feedback) | [`@opencampingdb/ocdb-js/feedback`](https://github.com/opencampingdb/ocdb-js/blob/main/docs/feedback.md) |
 
 Each does in Kotlin what the JavaScript package does, and what [ocdb-swift](https://github.com/opencampingdb/ocdb-swift) does in Swift. They use Android's own SQLite, JSON and networking, and their only outside dependency is `kotlinx-coroutines-core`.
 

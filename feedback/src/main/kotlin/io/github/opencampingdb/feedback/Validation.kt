@@ -2,7 +2,7 @@ package io.github.opencampingdb.feedback
 
 /**
  * The checks on what is sent, the same as the intake's own (`validate.ts` of
- * `@opencampingdb/feedback`), so a refusal is known before anything is queued.
+ * `@opencampingdb/ocdb-js/feedback`), so a refusal is known before anything is queued.
  * A change to one goes in the other.
  */
 internal class Validation private constructor(private val now: Long) {
