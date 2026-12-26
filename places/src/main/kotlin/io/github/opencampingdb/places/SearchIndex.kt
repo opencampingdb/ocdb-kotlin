@@ -138,6 +138,8 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
                 }
             } else {
                 val plain = Normalizer.normalize(text.filter { it !in APOSTROPHES }, Normalizer.Form.NFKD).lowercase(Locale.ROOT)
+                    // Whether a sigma ends its word is read in another way on each platform.
+                    .replace('\u03c2', '\u03c3')
                 var i = 0
                 while (i < plain.length) {
                     val point = plain.codePointAt(i)
@@ -192,6 +194,9 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
                 false
             } catch (_: IllegalStateException) {
                 false
+            } catch (_: NumberFormatException) {
+                // For `\u` and four letters that are not hex digits.
+                false
             }
 
         /** Calls `read` at the value of each field, or passes over what is not an object. */
@@ -236,7 +241,8 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
     }
 
     companion object {
-        const val COLUMNS = "id, kind, \"group\", lat, lon, name"
+        /** Without any so long that Android could not read its row, which would stop the search of every other place. */
+        val COLUMNS = listOf("id", "kind", "\"group\"", "lat", "lon", "name").joinToString { "CASE WHEN length($it) <= 10000 THEN $it END" }
         private const val SPACE = ' '.code.toByte()
         private val MOUNT = "mount".encodeToByteArray()
 

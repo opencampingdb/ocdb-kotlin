@@ -55,6 +55,20 @@ class SearchTests {
         assertEquals(listOf(Id.CARAVAN_PARK), opened.places.search("riverside").map { it.place.id })
     }
 
+    @Test fun oneDamagedPlaceDoesNotStopTheSearch() = test {
+        for (damage in listOf("record = '{\"x\":\"\\uZZZZ\"}'", "name = hex(zeroblob(1500000))", "kind = printf('%.*c', 3000000, 'x')", "lat = printf('%.*c', 3000000, 'x')")) {
+            val opened = opened()
+            makeDatabase(File(opened.folder.file, opened.folder.named()), listOf("UPDATE places SET $damage WHERE id = '${Id.DUMP_POINT}'"))
+            assertEquals(damage, 3, opened.places.search("camp").size)
+        }
+    }
+
+    @Test fun readsASigmaAnywhereInAWordAsOne() = test {
+        val opened = opened()
+        makeDatabase(File(opened.folder.file, opened.folder.named()), listOf("UPDATE places SET name = '\u039f\u0394\u039f\u03a3-LAKE' WHERE id = '${Id.DUMP_POINT}'"))
+        for (text in listOf("\u039f\u0394\u039f\u03a3", "\u03bf\u03b4\u03bf\u03c2", "\u03bf\u03b4\u03bf\u03c3 lake")) assertEquals(text, listOf(Id.DUMP_POINT), opened.places.search(text).map { it.place.id })
+    }
+
     @Test fun refusesAPointThatIsNotOnTheEarth() = test {
         val places = opened().places
         assertThrows(IllegalArgumentException::class.java) { places.search("camp", near = Location(91.0, 0.0)) }

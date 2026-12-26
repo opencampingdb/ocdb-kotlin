@@ -6,7 +6,7 @@ import org.json.JSONObject
 public class Location(public val lat: Double, public val lon: Double) {
     internal constructor(json: JSONObject) : this(json.needed("lat") { double(it) }, json.needed("lon") { double(it) })
 
-    override fun equals(other: Any?): Boolean = other is Location && lat == other.lat && lon == other.lon
+    override fun equals(other: Any?): Boolean = other is Location && lat.compareTo(other.lat) == 0 && lon.compareTo(other.lon) == 0
 
     override fun hashCode(): Int = 31 * lat.hashCode() + lon.hashCode()
 
