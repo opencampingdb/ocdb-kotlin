@@ -196,7 +196,7 @@ val counts = places.counts(setOf(YesNoFact.TOILETS, YesNoFact.SHOWERS), groups =
 - Show what a brief place says of itself: `standing` `SHOWN` is a place nobody has found there yet, `status` may be `REPORTED_CLOSED` or `TEMPORARILY_CLOSED`, and `entry` may be `PERMIT` or `PRIVATE`.
 - `Bounds` is in degrees. When `west` is more than `east`, the box crosses longitude 180.
 - `counts` gives `total`, as many as `list`; `unknown`, how many more there would be with every filter in `includeUnknown`; `byKind`; and `byFact`, with how many places say yes, say no and do not say for each fact asked about.
-- Call them off the main thread: over the whole release they take a second or more on a phone.
+- Call them off the main thread: over the whole release, `list`, and `counts` of facts, can take several seconds on a phone.
 
 ### `Place`
 

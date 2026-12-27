@@ -223,10 +223,15 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         return read { release ->
             val found = release.searchIndex { index(release.database) }.search(text, bounds = bounds)
             fun count(filter: Filter) =
-                found.filter { filter.takes(it.id) }.chunked(PAGE)
-                    .sumOf { some -> rows(release.database, "rowid", some.map { it.row }, filter, filter.readsRecords).count { filter.takes(it) } }
+                found.filter { filter.takes(it.id) }.map { it.row }.chunked(PAGE).sumOf { rows ->
+                    if (filter.readsRecords) {
+                        rows(release.database, "rowid", rows, filter, readsRecords = true).count { filter.takes(it) }
+                    } else {
+                        query(release.database, "SELECT count(*) FROM places WHERE ${among("rowid", rows)} AND ${filter.sqlByKey}", rows + filter.values) { it.getInt(0) }.first()
+                    }
+                }
             val total = count(filter)
-            SearchCounts(total, count(everything) - total)
+            SearchCounts(total, if (kinds == null && groups == null && where == null) 0 else count(everything) - total)
         }
     }
 
@@ -249,7 +254,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
     public fun list(bounds: Bounds? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, where: Where? = null, includeClosed: Boolean = false): List<PlaceSummary> {
         val filter = Filter("list", bounds, kinds, groups, where, includeClosed)
         val places = ArrayList<PlaceSummary>()
-        read { release -> each(release.database, filter, readsRecords = true) { row -> if (filter.takes(row)) row.summary()?.let(places::add) } }
+        // One copy of each kind, status and so on for all the places of it.
+        val words = HashMap<String, String>()
+        read { release -> each(release.database, filter, readsRecords = true) { row -> if (filter.takes(row)) row.summary { words.getOrPut(it) { it } }?.let(places::add) } }
         return places.apply { sortBy { it.id } }
     }
 
@@ -272,13 +279,21 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         includeClosed: Boolean = false,
     ): PlaceCounts {
         val filter = Filter("counts", bounds, kinds, groups, where, includeClosed)
-        Filter.checkNames(facts, "counts: facts")
+        // A copy, which another thread cannot change after the check.
         val asked = facts.toList()
+        Filter.checkNames(asked, "counts: facts")
         val yes = IntArray(asked.size)
         val no = IntArray(asked.size)
         val byKind = HashMap<Kind, Int>()
         var unknown = 0
         read { release ->
+            if (asked.isEmpty() && filter.isAllSql) {
+                query(release.database, "SELECT CASE WHEN length(kind) <= 10000 THEN kind END, count(*) FROM places WHERE ${filter.sql} GROUP BY kind", filter.values) {
+                    val kind = Kind(it.textOrNull(0).orEmpty())
+                    byKind[kind] = (byKind[kind] ?: 0) + it.getInt(1)
+                }
+                return@read
+            }
             each(release.database, filter, readsRecords = asked.isNotEmpty() || filter.readsRecords) { row ->
                 if (filter.takes(row)) {
                     val kind = Kind(row.kind.orEmpty())
@@ -418,12 +433,18 @@ public class Places private constructor(private val updater: Updater) : Closeabl
 
     /** The rows whose `column`, `id` or `rowid`, is one of up to [PAGE] keys and for which the filter's SQL holds, in no set order. */
     private fun rows(database: SQLiteDatabase, column: String, keys: List<Any>, filter: Filter, readsRecords: Boolean): List<PlaceRow> {
-        val sql = "SELECT ${PlaceRow.COLUMNS}, ${if (readsRecords) RECORD else "NULL"} FROM places WHERE $column IN (${keys.joinToString(", ") { "?" }}) AND ${filter.sql}"
+        val sql = "SELECT ${PlaceRow.COLUMNS}, ${if (readsRecords) RECORD else "NULL"} FROM places WHERE ${among(column, keys)} AND ${filter.sqlByKey}"
         return query(database, sql, keys + filter.values, ::PlaceRow)
     }
 
-    /** Calls `use` with every row for which the filter's SQL holds and whose id it takes, a few at a time, so other threads' calls get their turn on the connection. */
+    private fun among(column: String, keys: List<Any>) = "$column IN (${keys.joinToString(", ") { "?" }})"
+
+    /** Calls `use` with every row for which the filter's SQL holds and whose id it takes. Records are read a few at a time, so other threads' calls get their turn on the connection. */
     private inline fun each(database: SQLiteDatabase, filter: Filter, readsRecords: Boolean, use: (PlaceRow) -> Unit) {
+        filter.ids?.let { ids ->
+            for (some in ids.chunked(PAGE)) rows(database, "id", some, filter, readsRecords).forEach(use)
+            return
+        }
         val found = query(database, "SELECT rowid, CASE WHEN length(id) <= 10000 THEN id END FROM places WHERE ${filter.sql}", filter.values) { row -> row.getLong(0).takeIf { filter.takes(row.textOrNull(1).orEmpty()) } }
         for (some in found.filterNotNull().sorted().chunked(PAGE)) rows(database, "rowid", some, filter, readsRecords).forEach(use)
     }

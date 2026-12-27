@@ -18,37 +18,51 @@ import java.util.Locale
  * only not say: never show it as suitable or safe because it passed.
  *
  * The JavaScript and Swift packages filter by the same rules. Keep the three in step.
+ *
+ * It keeps copies of the sets it is given.
+ *
+ * @property month The month [dogs] asks about, 1 to 12. Null means the device's month now.
+ * @property vehicle Leaves out places that say they do not take this vehicle.
+ *   A place that says nothing about a camper trailer, motorhome or big rig is
+ *   read by what it says about caravans. With [roads], one for off-road caravans only is left out too, but not for a tent.
+ * @property minNights Leaves out places whose stay limit is shorter than this
+ *   many nights. A limit of 12 to 24 hours is one night. One that cannot be read counts as not known.
+ * @property confirmedOnly Leaves out places a traveller added, or another source lists, that nobody has found there yet.
  */
 public class Where(
     public val cost: Cost? = null,
     public val dogs: Dogs? = null,
-    /** The month [dogs] asks about, 1 to 12. Null means the device's month now. */
     public val month: Int? = null,
-    /** Places that say yes to every one of these facts, such as toilets and showers. */
-    public val has: Set<YesNoFact> = emptySet(),
-    /** Leaves out places that say yes to any of these facts, such as [YesNoFact.CROCODILES]. A place that does not say stays. */
-    public val hasNot: Set<YesNoFact> = emptySet(),
-    /**
-     * Leaves out places that say they do not take this vehicle. A place that
-     * says nothing about a camper trailer, motorhome or big rig is read by what
-     * it says about caravans. With [roads], one for off-road caravans only is left out too, but not for a tent.
-     */
+    has: Set<YesNoFact> = emptySet(),
+    hasNot: Set<YesNoFact> = emptySet(),
     public val vehicle: Vehicle? = null,
     public val roads: Roads? = null,
-    /** Leaves out places whose stay limit is shorter than this many nights. A limit of 12 to 24 hours is one night. One that cannot be read counts as not known. */
     public val minNights: Int? = null,
     public val nearWater: NearWater? = null,
-    /** Only these states and territories, such as `setOf("NSW", "ACT")`. */
-    public val states: Set<String>? = null,
-    /** Only the places with these ids. An id a place had before a merge finds nothing: pass saved ids through [Places.resolveId] first. */
-    public val ids: Set<String>? = null,
-    /** Leaves out the places with these ids, passed through [Places.resolveId] first as for [ids]. */
-    public val notIds: Set<String> = emptySet(),
-    /** Leaves out places a traveller added, or another source lists, that nobody has found there yet. */
+    states: Set<String>? = null,
+    ids: Set<String>? = null,
+    notIds: Set<String> = emptySet(),
     public val confirmedOnly: Boolean = false,
-    /** Which of these filters also let in places that do not say. */
-    public val includeUnknown: Set<UnknownFilter> = emptySet(),
+    includeUnknown: Set<UnknownFilter> = emptySet(),
 ) {
+    /** Places that say yes to every one of these facts, such as toilets and showers. */
+    public val has: Set<YesNoFact> = has.toSet()
+
+    /** Leaves out places that say yes to any of these facts, such as [YesNoFact.CROCODILES]. A place that does not say stays. */
+    public val hasNot: Set<YesNoFact> = hasNot.toSet()
+
+    /** Only these states and territories, such as `setOf("NSW", "ACT")`. */
+    public val states: Set<String>? = states?.toSet()
+
+    /** Only the places with these ids. An id a place had before a merge finds nothing: pass saved ids through [Places.resolveId] first. */
+    public val ids: Set<String>? = ids?.toSet()
+
+    /** Leaves out the places with these ids, passed through [Places.resolveId] first as for [ids]. */
+    public val notIds: Set<String> = notIds.toSet()
+
+    /** Which of these filters also let in places that do not say. */
+    public val includeUnknown: Set<UnknownFilter> = includeUnknown.toSet()
+
     public enum class Cost {
         /** Free, or by donation. */
         FREE,
@@ -159,9 +173,11 @@ internal class Filter(
     private val month = filters.month ?: (GregorianCalendar().get(Calendar.MONTH) + 1)
     private val conditions = ArrayList<String>()
 
-    /** The values for the `?` of [sql]. */
+    /** The columns that must hold one of a list, each with its `?`. */
+    private val lists = ArrayList<String>()
+
+    /** The values for the `?` of [sql] and [sqlByKey]. */
     val values = ArrayList<Any>()
-    val sql: String get() = (conditions + "1").joinToString(" AND ")
 
     /** Whether the records of places to stay say if they pass. */
     val readsRecords =
@@ -186,22 +202,31 @@ internal class Filter(
         }
 
         if (!includeClosed) conditions += "status <> 'closed'"
-        // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a tall box.
-        val byPosition = if (bounds != null && bounds.north - bounds.south < 1) "+" else ""
-        if (kinds != null) add("${byPosition}kind", kinds.map { it.value })
-        if (groups != null) add("$byPosition\"group\"", groups.map { it.value })
         if (bounds != null) {
             conditions += "lat BETWEEN ? AND ? AND (lon >= ? ${if (bounds.west <= bounds.east) "AND" else "OR"} lon <= ?)"
             values.addAll(listOf(bounds.south, bounds.north, bounds.west, bounds.east))
         }
-        filters.states?.let { add("${byPosition}state", it) }
         if (filters.confirmedOnly) conditions += "coalesce(standing, 'confirmed') = 'confirmed'"
+        for ((column, list) in listOf("kind" to kinds?.map { it.value }, "\"group\"" to groups?.map { it.value }, "state" to filters.states)) {
+            if (list == null) continue
+            lists += "$column IN (${list.joinToString(", ") { "?" }})"
+            values.addAll(list)
+        }
     }
 
-    private fun add(column: String, list: Collection<String>) {
-        conditions += "$column IN (${list.joinToString(", ") { "?" }})"
-        values.addAll(list)
-    }
+    // With `+`, SQLite looks by position. It would otherwise read every place of the kind, which is quicker only for a tall box.
+    val sql = conditionsWith(if (bounds != null && bounds.north - bounds.south < 1) "+" else "")
+
+    /** For places looked up by id or rowid, which SQLite could otherwise pass over for the index of a kind, group or state. */
+    val sqlByKey = conditionsWith("+")
+
+    /** The only ids there can be, or null when any id may pass. */
+    val ids = filters.ids?.filter(::takes)
+
+    /** Whether the SQL alone says which places pass. */
+    val isAllSql get() = !readsRecords && filters.ids == null && filters.notIds.isEmpty()
+
+    private fun conditionsWith(noIndex: String) = (conditions + lists.map { noIndex + it } + "1").joinToString(" AND ")
 
     /** Whether the ids asked for let a place through. */
     fun takes(id: String) = (filters.ids == null || id in filters.ids) && id !in filters.notIds
@@ -289,7 +314,7 @@ internal class Filter(
         private val MONTHS = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
         /** The JavaScript and Swift packages refuse the same names, though these do not reach the SQL here. */
-        fun checkNames(facts: Set<YesNoFact>, call: String) =
+        fun checkNames(facts: Collection<YesNoFact>, call: String) =
             require(facts.all { it.value.length in 1..64 && it.value.all { letter -> letter in 'a'..'z' || letter in '0'..'9' || letter == '_' } }) { "$call must hold names of facts" }
     }
 }

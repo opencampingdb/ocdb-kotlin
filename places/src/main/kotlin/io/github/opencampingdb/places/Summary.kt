@@ -99,19 +99,23 @@ internal class PlaceRow(row: Cursor) {
     /** What the record says, or null when it cannot be read. */
     val record: PlaceRecord? by lazy(LazyThreadSafetyMode.NONE) { text?.let(PlaceRecord::read) }
 
-    /** Null when the row does not hold what it should, as every release's does. */
-    fun summary(): PlaceSummary? {
+    /**
+     * Null when the row does not hold what it should, as every release's does.
+     *
+     * @param shared The one copy to keep of a word many places have.
+     */
+    fun summary(shared: (String) -> String): PlaceSummary? {
         return PlaceSummary(
             id ?: return null,
             name,
-            record?.label?.let { (text, from) -> PlaceLabel(JSONObject().put("text", text).put("from", from)) },
-            Kind(kind ?: return null),
-            PlaceGroup(group ?: return null),
+            record?.label?.let { (text, from) -> PlaceLabel(JSONObject().put("text", text).put("from", shared(from))) },
+            Kind(shared(kind ?: return null)),
+            PlaceGroup(shared(group ?: return null)),
             Location(lat ?: return null, lon ?: return null),
-            PlaceStatus(status ?: return null),
-            standing?.let(::PlaceStanding),
-            record?.entry?.let(Facts::Entry),
-            record?.statusSource?.let(::FactSource),
+            PlaceStatus(shared(status ?: return null)),
+            standing?.let { PlaceStanding(shared(it)) },
+            record?.entry?.let { Facts.Entry(shared(it)) },
+            record?.statusSource?.let { FactSource(shared(it)) },
         )
     }
 
