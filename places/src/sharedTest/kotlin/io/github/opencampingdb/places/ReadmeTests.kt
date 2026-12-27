@@ -26,6 +26,24 @@ private object Readme {
         return places
     }
 
+    fun swapIn(places: Places, showPlacesAgain: () -> Unit) {
+        // When the app goes to the background, or the person leaves the map:
+        if (places.swapIn()) showPlacesAgain()
+    }
+
+    fun own(places: Places) {
+        places.setOwn(
+            OwnData(
+                places = listOf(OwnPlace("local_1", Kind.FREE_CAMP, Location(-35.1, 149.2), name = "Creek Flat", facts = mapOf("toilets" to true))),
+                edits = listOf(
+                    PlaceEdit("ocdb_01J00000000000000000000001", mapOf("name" to "New name", "facts" to mapOf("showers" to true, "fee" to null))),
+                    PlaceEdit("ocdb_01J00000000000000000000003", isHidden = true),
+                ),
+                links = mapOf("local_2" to "ocdb_01J00000000000000000000008"),
+            ),
+        )
+    }
+
     fun search(places: Places): List<FoundPlace> {
         val found = places.search("lake epp", near = Location(-36.9, 144.6))
         return found + places.search("a", limit = 1)

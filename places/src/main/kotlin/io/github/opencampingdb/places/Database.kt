@@ -45,6 +45,26 @@ internal fun <T> SQLiteDatabase.rows(sql: String, values: List<Any> = emptyList(
     }
 }
 
+/** Every row a query answers, with SQLite's errors as this package's own. */
+internal fun <T> SQLiteDatabase.query(sql: String, values: List<Any> = emptyList(), read: (Cursor) -> T): List<T> =
+    try {
+        rows(sql, values, read)
+    } catch (error: SQLiteException) {
+        throw PlacesException("the database could not be read: ${error.message}", error)
+    } catch (error: IllegalStateException) {
+        // What Android 7 and 8 throw for a row they cannot fit in memory.
+        throw PlacesException("the database could not be read: ${error.message}", error)
+    }
+
+/** How many places are read at a time. SQLite takes 999 `?` on every Android. */
+internal const val PAGE = 500
+
+/** The record, or null when it is over 60 times the longest there is: Android fails to read a row over 2 MB. */
+internal const val RECORD = "CASE WHEN length(record) <= 400000 THEN record END"
+
+/** A condition that a column holds one of up to [PAGE] keys. */
+internal fun among(column: String, keys: List<Any>): String = "$column IN (${keys.joinToString(", ") { "?" }})"
+
 /** A column's text, or null when it holds something else. */
 internal fun Cursor.textOrNull(column: Int): String? = if (getType(column) == Cursor.FIELD_TYPE_STRING) getString(column) else null
 
@@ -69,12 +89,21 @@ internal class OpenRelease private constructor(val file: String, val info: Relea
     private var removesFile = false
     private val searchLock = Any()
     private var search: SearchIndex? = null
+    private val laidLock = Any()
+    private var laid: Laid? = null
 
     /** Whether a read has found the file damaged, now or before the app was last closed. */
     @Volatile var isDamaged = false
 
     /** The words to search by, read by `make` the first time. Other threads that search meanwhile wait for them. */
     fun searchIndex(make: () -> SearchIndex): SearchIndex = synchronized(searchLock) { search ?: make().also { search = it } }
+
+    /** The app's own data over this release, laid the first time it is asked for. Other threads that ask meanwhile wait for it, and then ask `newest` for what to lay. */
+    fun laid(newest: () -> CheckedOwn): Laid =
+        synchronized(laidLock) {
+            val own = newest()
+            laid?.takeIf { it.own === own } ?: Laid(own, database).also { laid = it }
+        }
 
     /** Keeps the connection open until [release]. False when it has closed, or is about to, because another release took over. */
     fun acquire(): Boolean =
@@ -94,19 +123,27 @@ internal class OpenRelease private constructor(val file: String, val info: Relea
         closeIfDone()
     }
 
+    /** Removes the file once the connection has closed. */
+    fun removeWhenClosed() {
+        synchronized(this) { removesFile = true }
+        closeIfDone()
+    }
+
     /** Closes the connection and removes the file, once nothing reads it. */
     fun remove() {
-        synchronized(this) {
-            isRetired = true
-            removesFile = true
-        }
-        closeIfDone()
+        removeWhenClosed()
+        retire()
     }
 
     private fun closeIfDone() {
         synchronized(this) {
             if (!isRetired || readers > 0) return
-            if (!isClosed) database.close()
+            if (!isClosed) {
+                database.close()
+                // The file may stay for a while yet, and these are large.
+                search = null
+                laid = null
+            }
             isClosed = true
             if (removesFile) store.remove(file)
             removesFile = false

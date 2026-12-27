@@ -163,14 +163,16 @@ public class Bounds(public val south: Double, public val west: Double, public va
 internal class Filter(
     /** Names the call in the error thrown for a filter that makes no sense. */
     call: String,
-    bounds: Bounds? = null,
+    private val bounds: Bounds? = null,
     kinds: Set<Kind>? = null,
     groups: Set<PlaceGroup>? = null,
     where: Where? = null,
-    includeClosed: Boolean,
+    private val includeClosed: Boolean,
 ) {
     private val filters = where ?: Where()
     private val month = filters.month ?: (GregorianCalendar().get(Calendar.MONTH) + 1)
+    private val kinds = kinds?.mapTo(HashSet()) { it.value }
+    private val groups = groups?.mapTo(HashSet()) { it.value }
     private val conditions = ArrayList<String>()
 
     /** The columns that must hold one of a list, each with its `?`. */
@@ -178,6 +180,9 @@ internal class Filter(
 
     /** The values for the `?` of [sql] and [sqlByKey]. */
     val values = ArrayList<Any>()
+
+    /** How many places to look up at a time: fewer when the filter has many values of its own, as SQLite takes 999 `?` in all. */
+    val page: Int get() = (999 - values.size).coerceIn(1, PAGE)
 
     /** Whether the records of places to stay say if they pass. */
     val readsRecords =
@@ -207,7 +212,7 @@ internal class Filter(
             values.addAll(listOf(bounds.south, bounds.north, bounds.west, bounds.east))
         }
         if (filters.confirmedOnly) conditions += "coalesce(standing, 'confirmed') = 'confirmed'"
-        for ((column, list) in listOf("kind" to kinds?.map { it.value }, "\"group\"" to groups?.map { it.value }, "state" to filters.states)) {
+        for ((column, list) in listOf("kind" to this.kinds, "\"group\"" to this.groups, "state" to filters.states)) {
             if (list == null) continue
             lists += "$column IN (${list.joinToString(", ") { "?" }})"
             values.addAll(list)
@@ -227,6 +232,17 @@ internal class Filter(
     val isAllSql get() = !readsRecords && filters.ids == null && filters.notIds.isEmpty()
 
     private fun conditionsWith(noIndex: String) = (conditions + lists.map { noIndex + it } + "1").joinToString(" AND ")
+
+    /** Whether a place of the app's own passes: what [sql], the ids and the record say of the release's. */
+    fun takesOwn(row: PlaceRow): Boolean = holdsFor(row) && takes(row)
+
+    /** The same without the record. */
+    fun holdsFor(row: PlaceRow): Boolean =
+        (includeClosed || row.status != PlaceStatus.CLOSED.value) &&
+            (bounds == null || row.lat != null && row.lon != null && bounds.contains(row.lat, row.lon)) &&
+            (!filters.confirmedOnly || row.standing == null || row.standing == PlaceStanding.CONFIRMED.value) &&
+            (kinds == null || row.kind in kinds) && (groups == null || row.group in groups) && (filters.states == null || row.state in filters.states) &&
+            takes(row.id.orEmpty())
 
     /** Whether the ids asked for let a place through. */
     fun takes(id: String) = (filters.ids == null || id in filters.ids) && id !in filters.notIds
