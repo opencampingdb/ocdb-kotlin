@@ -101,12 +101,15 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         require(radiusKm >= 0 && radiusKm.isFinite()) { "near: radiusKm must be a number 0 or more" }
         require(limit >= 0) { "near: limit must be 0 or more" }
         val filter = Filter("near", where = where, includeClosed = includeClosed)
-        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+        // Copies, which another thread cannot change meanwhile.
+        val onlyKinds = kinds?.toSet()
+        val onlyGroups = groups?.toSet()
+        if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
         return read { release ->
             // By id, as a place on longitude 180 can be in both boxes.
             val found = HashMap<String, Double>()
-            locate(release.database, latitude, longitude, radiusKm, kinds, groups) { id, location ->
+            locate(release.database, latitude, longitude, radiusKm, onlyKinds, onlyGroups) { id, location ->
                 val distance = Geometry.distanceKm(latitude, longitude, location.lat, location.lon)
                 if (distance <= radiusKm) found[id] = distance
             }
@@ -155,13 +158,16 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         require(fromKm >= 0 && fromKm.isFinite()) { "along: fromKm must be a number 0 or more" }
         require(limit >= 0) { "along: limit must be 0 or more" }
         val filter = Filter("along", where = where, includeClosed = includeClosed)
-        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+        // Copies, which another thread cannot change meanwhile.
+        val onlyKinds = kinds?.toSet()
+        val onlyGroups = groups?.toSet()
+        if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
         val line = Route(points, withinKm, fromKm)
         return read { release ->
             val found = HashMap<String, Route.Nearest>()
             for (part in line.parts) {
-                locate(release.database, part.centre.lat, part.centre.lon, part.radiusKm, kinds, groups) { id, location ->
+                locate(release.database, part.centre.lat, part.centre.lon, part.radiusKm, onlyKinds, onlyGroups) { id, location ->
                     val nearest = line.nearest(location, part)
                     val before = found[id]
                     if (nearest.distanceKm <= withinKm && (before == null || nearest.isNearerThan(before))) found[id] = nearest
@@ -201,10 +207,13 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         require(limit >= 0) { "search: limit must be 0 or more" }
         val filter = Filter("search", where = where, includeClosed = includeClosed)
         bounds?.check("search")
-        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+        // Copies, which another thread cannot change meanwhile.
+        val onlyKinds = kinds?.toSet()
+        val onlyGroups = groups?.toSet()
+        if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
         return read { release ->
-            val found = release.searchIndex { index(release.database) }.search(text, near, bounds, kinds, groups)
+            val found = release.searchIndex { index(release.database) }.search(text, near, bounds, onlyKinds, onlyGroups)
             readable(release.database, found, "rowid", { it.row }, { it.id }, limit, filter).map { (at, place) -> FoundPlace(place, at.distanceKm) }
         }
     }
