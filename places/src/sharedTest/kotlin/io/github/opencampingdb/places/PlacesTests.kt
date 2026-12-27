@@ -44,6 +44,22 @@ class PlacesTests {
         assertEquals(8, places.near(-35.0, 149.0, radiusKm = 1e9).size)
     }
 
+    @Test fun leavesOutClosedPlacesUnlessAskedForThem() = test {
+        val status = mapOf(Id.NAMED_CAMP to "closed", Id.LABELLED to "reported_closed", Id.TOILET to "temporarily_closed")
+        val records = fixturePlaces().onEach { record -> status[record.getString("id")]?.let { record.put("status", it) } }
+        val places = opened(release(places = records)).places
+        val shown = listOf(Id.LABELLED, Id.TOILET, Id.UNKNOWN_KIND)
+        fun near(limit: Int = 50, includeClosed: Boolean) = places.near(-35.0, 149.0, radiusKm = 5.0, limit = limit, includeClosed = includeClosed).map { it.place.id }
+        assertEquals(shown, places.near(-35.0, 149.0, radiusKm = 5.0).map { it.place.id })
+        assertEquals(listOf(Id.LABELLED), near(limit = 1, includeClosed = false))
+        assertEquals(listOf(Id.NAMED_CAMP) + shown, near(includeClosed = true))
+        assertEquals(listOf(Id.NAMED_CAMP), near(limit = 1, includeClosed = true))
+        assertEquals(PlaceStatus.CLOSED, places[Id.NAMED_CAMP]?.status)
+        assertEquals(Id.NAMED_CAMP, places.resolveId(Id.NAMED_CAMP))
+        assertEquals(8, places.count())
+        assertEquals(8, places.all().size)
+    }
+
     @Test fun leavesOutAPlaceWhoseRecordCannotBeRead() = test {
         val records = fixturePlaces().onEach { if (it.getString("id") == Id.NAMED_CAMP) it.remove("facts") }
         val places = opened(release(places = records)).places
