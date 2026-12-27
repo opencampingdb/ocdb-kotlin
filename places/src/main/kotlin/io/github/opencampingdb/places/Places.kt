@@ -352,7 +352,8 @@ public class Places private constructor(private val updater: Updater) : Closeabl
                 }
                 val sql = "SELECT CASE WHEN length(kind) <= 10000 THEN kind END, count(*) FROM places WHERE"
                 release.database.query("$sql ${filter.sql} GROUP BY kind", filter.values) { add(it.textOrNull(0), it.getInt(1)) }
-                for (some in laid.replaced.chunked(PAGE)) {
+                // Fewer at a time when the filter has many values of its own, as SQLite takes 999 `?` in all.
+                for (some in laid.replaced.chunked((999 - filter.values.size).coerceIn(1, PAGE))) {
                     release.database.query("$sql ${among("id", some)} AND ${filter.sqlByKey} GROUP BY kind", some + filter.values) { add(it.textOrNull(0), -it.getInt(1)) }
                 }
                 for (row in laid.places.values) if (filter.takesOwn(row)) add(row.kind, 1)
@@ -423,7 +424,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             // One that has just been replaced: the new one is there by now.
             if (!release.acquire()) continue
             try {
-                return use(release, release.laid(updater.own))
+                return use(release, release.laid { updater.own })
             } catch (error: PlacesException) {
                 if (error.cause is SQLiteDatabaseCorruptException) updater.noteDamage(release)
                 throw error

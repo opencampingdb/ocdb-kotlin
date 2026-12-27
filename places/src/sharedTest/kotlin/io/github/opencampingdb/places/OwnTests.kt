@@ -11,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.Callable
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 
 private val route = listOf(Location(-35.5, 149.0), Location(-34.9, 149.0))
@@ -205,6 +206,23 @@ class OwnTests {
                 },
             )
             for (one in found) assertTrue(one.get() in 2..3)
+        } finally {
+            threads.shutdown()
+        }
+    }
+
+    @Test fun readsTheSameOwnPlacesFromManyThreadsAtOnce() = test {
+        val camp = fixturePlaces()[0].toString()
+        val places = opened(release(places = List(300) { JSONObject(camp).put("id", "ocdb_${padded(it, 4)}") })).places
+        val threads = Executors.newFixedThreadPool(8)
+        try {
+            repeat(60) { round ->
+                places.setOwn(OwnData(edits = List(300) { PlaceEdit("ocdb_${padded(it, 4)}", mapOf("facts" to mapOf("toilets" to (it % 2 == round % 2)))) }))
+                places.count()
+                val start = CyclicBarrier(8)
+                val found = threads.invokeAll(List(8) { Callable { start.await().let { places.list(where = Where(has = setOf(YesNoFact.TOILETS))).size } } })
+                for (one in found) assertEquals(150, one.get())
+            }
         } finally {
             threads.shutdown()
         }

@@ -98,8 +98,12 @@ internal class OpenRelease private constructor(val file: String, val info: Relea
     /** The words to search by, read by `make` the first time. Other threads that search meanwhile wait for them. */
     fun searchIndex(make: () -> SearchIndex): SearchIndex = synchronized(searchLock) { search ?: make().also { search = it } }
 
-    /** The app's own data over this release, laid the first time it is asked for. Other threads that ask meanwhile wait for it. */
-    fun laid(own: CheckedOwn): Laid = synchronized(laidLock) { laid?.takeIf { it.own === own } ?: Laid(own, database).also { laid = it } }
+    /** The app's own data over this release, laid the first time it is asked for. Other threads that ask meanwhile wait for it, and then ask `newest` for what to lay. */
+    fun laid(newest: () -> CheckedOwn): Laid =
+        synchronized(laidLock) {
+            val own = newest()
+            laid?.takeIf { it.own === own } ?: Laid(own, database).also { laid = it }
+        }
 
     /** Keeps the connection open until [release]. False when it has closed, or is about to, because another release took over. */
     fun acquire(): Boolean =

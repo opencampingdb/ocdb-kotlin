@@ -422,10 +422,9 @@ internal class Updater(private val store: FileStore, private val settings: Setti
 
     /** Lays the app's own data over a release nobody reads yet. One that cannot be read says so to the first who reads it. */
     private fun lay(release: OpenRelease?) {
-        val own = own
         if (release == null || own.isEmpty) return
         try {
-            release.laid(own)
+            release.laid { own }
         } catch (_: PlacesException) {
         }
     }

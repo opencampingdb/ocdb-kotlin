@@ -103,8 +103,8 @@ internal class PlaceRow(
         null, row.textOrNull(9),
     )
 
-    /** What the record says, or null when it cannot be read. */
-    val record: PlaceRecord? by lazy(LazyThreadSafetyMode.NONE) { text?.let(PlaceRecord::read) }
+    /** What the record says, or null when it cannot be read. Several threads may ask, as they share the rows of the app's own places. */
+    val record: PlaceRecord? by lazy(LazyThreadSafetyMode.PUBLICATION) { text?.let(PlaceRecord::read) }
 
     /**
      * Null when the row does not hold what it should, as every release's does.
