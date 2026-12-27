@@ -22,7 +22,7 @@ class SearchTests {
         assertTrue(cases.size > 30)
         for (one in cases) {
             val near = one.optJSONObject("near")?.asLocation
-            val found = places.search(one.getString("text"), near, one.kinds, one.groups, one.optInt("limit", 20))
+            val found = places.search(one.getString("text"), near, one.kinds, one.groups, one.optInt("limit", 20), one.optBoolean("includeClosed"))
             assertEquals(one.getString("text"), one.getJSONArray("ids").strings(), found.map { it.place.id })
             assertTrue(found.all { (it.distanceKm == null) == (near == null) })
         }

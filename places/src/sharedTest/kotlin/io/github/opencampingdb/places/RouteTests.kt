@@ -30,7 +30,7 @@ class RouteTests {
         for (one in cases) {
             val name = one.getString("route")
             val route = fixture.getJSONObject("routes").getJSONArray(name).objects().map { it.asLocation }
-            val found = places.along(route, one.optDouble("withinKm", 5.0), one.optDouble("fromKm", 0.0), one.kinds, one.groups, one.optInt("limit", 100))
+            val found = places.along(route, one.optDouble("withinKm", 5.0), one.optDouble("fromKm", 0.0), one.kinds, one.groups, one.optInt("limit", 100), one.optBoolean("includeClosed"))
             val wanted = one.getJSONArray("found").objects()
             val what = "$name ${one.opt("withinKm")} ${one.opt("fromKm")}"
             assertEquals(what, wanted.map { it.getString("id") }, found.map { it.place.id })

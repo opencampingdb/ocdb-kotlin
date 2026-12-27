@@ -91,10 +91,11 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * @param kinds Only these kinds. Null means every kind.
      * @param groups Only these groups, such as [PlaceGroup.OVERNIGHT] for places to stay. Null means every group.
      * @param limit The most places to return.
+     * @param includeClosed Whether to include places whose [Place.status] is [PlaceStatus.CLOSED].
      * @throws IllegalArgumentException when a number is out of range.
      * @throws PlacesException when the database cannot be read.
      */
-    public fun near(latitude: Double, longitude: Double, radiusKm: Double = 25.0, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 50): List<NearbyPlace> {
+    public fun near(latitude: Double, longitude: Double, radiusKm: Double = 25.0, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 50, includeClosed: Boolean = false): List<NearbyPlace> {
         require(latitude in -90.0..90.0 && longitude in -180.0..180.0) { "near: latitude must be between -90 and 90 and longitude between -180 and 180" }
         require(radiusKm >= 0 && radiusKm.isFinite()) { "near: radiusKm must be a number 0 or more" }
         require(limit >= 0) { "near: limit must be 0 or more" }
@@ -109,7 +110,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             }
             // Sorted on distances and ids alone, so only the records of the places returned are read.
             found.entries.sortedWith(compareBy({ it.value }, { it.key })).asSequence()
-                .mapNotNull { (id, distance) -> readable(release.database, id)?.let { NearbyPlace(it, distance) } }
+                .mapNotNull { (id, distance) -> readable(release.database, id, includeClosed)?.let { NearbyPlace(it, distance) } }
                 .take(limit).toList()
         }
     }
@@ -130,6 +131,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * @param kinds Only these kinds. Null means every kind.
      * @param groups Only these groups. Null means every group.
      * @param limit The most places to return.
+     * @param includeClosed Whether to include places whose [Place.status] is [PlaceStatus.CLOSED].
      * @throws IllegalArgumentException when the route has no points, or a number is out of range.
      * @throws PlacesException when the database cannot be read.
      */
@@ -140,6 +142,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         kinds: Set<Kind>? = null,
         groups: Set<PlaceGroup>? = null,
         limit: Int = 100,
+        includeClosed: Boolean = false,
     ): List<RoutePlace> {
         // A copy, which another thread cannot change after the checks.
         val points = route.toList()
@@ -161,7 +164,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
                 }
             }
             found.entries.sortedWith(compareBy({ it.value.alongKm }, { it.value.distanceKm }, { it.key })).asSequence()
-                .mapNotNull { (id, nearest) -> readable(release.database, id)?.let { RoutePlace(it, nearest.distanceKm, nearest.alongKm) } }
+                .mapNotNull { (id, nearest) -> readable(release.database, id, includeClosed)?.let { RoutePlace(it, nearest.distanceKm, nearest.alongKm) } }
                 .take(limit).toList()
         }
     }
@@ -184,10 +187,11 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * @param kinds Only these kinds. Null means every kind.
      * @param groups Only these groups. Null means every group.
      * @param limit The most places to return.
+     * @param includeClosed Whether to include places whose [Place.status] is [PlaceStatus.CLOSED].
      * @throws IllegalArgumentException when a number is out of range.
      * @throws PlacesException when the database cannot be read.
      */
-    public fun search(text: String, near: Location? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 20): List<FoundPlace> {
+    public fun search(text: String, near: Location? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 20, includeClosed: Boolean = false): List<FoundPlace> {
         require(near == null || near.isOnEarth) { "search: lat must be between -90 and 90 and lon between -180 and 180" }
         require(limit >= 0) { "search: limit must be 0 or more" }
         if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
@@ -196,7 +200,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             release.searchIndex { index(release.database) }.search(text, near, kinds, groups).asSequence()
                 .mapNotNull { found ->
                     query(release.database, "SELECT $RECORD FROM places WHERE rowid = ?", listOf(found.row)) { it.textOrNull(0) }
-                        .firstOrNull()?.let(::readable)?.let { FoundPlace(it, found.distanceKm) }
+                        .firstOrNull()?.let(::readable)?.takeIf { includeClosed || it.status != PlaceStatus.CLOSED }?.let { FoundPlace(it, found.distanceKm) }
                 }
                 .take(limit).toList()
         }
@@ -320,7 +324,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         }
     }
 
-    private fun readable(database: SQLiteDatabase, id: String): Place? = row(database, id)?.record?.let(::readable)
+    /** The place, or null when its record cannot be read, or it is closed and closed ones are not wanted. */
+    private fun readable(database: SQLiteDatabase, id: String, includeClosed: Boolean): Place? =
+        row(database, id)?.record?.let(::readable)?.takeIf { includeClosed || it.status != PlaceStatus.CLOSED }
 
     private fun resolve(database: SQLiteDatabase, id: String): String? {
         if (query(database, "SELECT 1 FROM places WHERE id = ?", listOf(id)) { }.isNotEmpty()) return id

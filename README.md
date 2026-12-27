@@ -23,8 +23,8 @@ Then add `mavenLocal()` to your repositories, and:
 
 ```kotlin
 dependencies {
-    implementation("io.github.opencampingdb:places:0.1.0-beta.2")
-    implementation("io.github.opencampingdb:feedback:0.1.0-beta.2") // only to send feedback
+    implementation("io.github.opencampingdb:places:0.1.0-beta.3")
+    implementation("io.github.opencampingdb:feedback:0.1.0-beta.3") // only to send feedback
 }
 ```
 
@@ -125,15 +125,17 @@ It throws `OpenException` when there is no copy and none could be, or was to be,
 
 | | |
 | --- | --- |
-| `near(latitude, longitude, radiusKm, kinds, groups, limit)` | Places within `radiusKm` (25) of a point, nearest first, at most `limit` (50). |
-| `along(route, withinKm, fromKm, kinds, groups, limit)` | Places within `withinKm` (5) of a route, in the order a traveller passes them, at most `limit` (100). Give it the detailed line your routing service answers, as `Location`s. `distanceKm` is a straight line to the route, and `alongKm` how far along it. With `fromKm`, it looks only at the route from that far along, such as from where the traveller is. To show more places, raise `limit`. |
-| `search(text, near, kinds, groups, limit)` | Places by name, best match first, at most `limit` (20). See [Search by name](#search-by-name). |
+| `near(latitude, longitude, radiusKm, kinds, groups, limit, includeClosed)` | Places within `radiusKm` (25) of a point, nearest first, at most `limit` (50). |
+| `along(route, withinKm, fromKm, kinds, groups, limit, includeClosed)` | Places within `withinKm` (5) of a route, in the order a traveller passes them, at most `limit` (100). Give it the detailed line your routing service answers, as `Location`s. `distanceKm` is a straight line to the route, and `alongKm` how far along it. With `fromKm`, it looks only at the route from that far along, such as from where the traveller is. To show more places, raise `limit`. |
+| `search(text, near, kinds, groups, limit, includeClosed)` | Places by name, best match first, at most `limit` (20). See [Search by name](#search-by-name). |
 | `places[id]` | The place with this id. A merged id leads to the place it was merged into. Null when the id was removed. |
 | `resolveId(id)` | The id a stored id points at now, or null when it was removed. Use it to move a saved favourite or note. |
 | `count()` | How many places there are. |
 | `forEach { }`, `all()` | Every place. `forEach` holds a few at a time. `all()` makes a list of about 100,000, more than many phones give an app the memory for. Like `near`, both leave out a place whose record cannot be read, which no release should hold. |
 | `info`, `dataVersion`, `attribution` | The open release. |
 | `update()`, `lastUpdate`, `close()` | See [Updates](#updates). |
+
+`near`, `along` and `search` leave out places whose `status` is `PlaceStatus.CLOSED`. Pass `includeClosed = true` to have them too, for example to let someone report that one has opened again. `places[id]` always answers them, so a saved favourite that has closed still opens: check its `status`. Places that are `REPORTED_CLOSED` or `TEMPORARILY_CLOSED` are never left out: show a warning with them. Before 0.1.0-beta.3 the three calls answered closed places as well.
 
 The calls that read places may be made from any thread, and block while they read. They throw `PlacesException`.
 
