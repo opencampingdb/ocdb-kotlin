@@ -216,7 +216,7 @@ class OwnTests {
         val places = opened(release(places = List(300) { JSONObject(camp).put("id", "ocdb_${padded(it, 4)}") })).places
         val threads = Executors.newFixedThreadPool(8)
         try {
-            repeat(60) { round ->
+            repeat(300) { round ->
                 places.setOwn(OwnData(edits = List(300) { PlaceEdit("ocdb_${padded(it, 4)}", mapOf("facts" to mapOf("toilets" to (it % 2 == round % 2)))) }))
                 places.count()
                 val start = CyclicBarrier(8)

@@ -181,6 +181,9 @@ internal class Filter(
     /** The values for the `?` of [sql] and [sqlByKey]. */
     val values = ArrayList<Any>()
 
+    /** How many places to look up at a time: fewer when the filter has many values of its own, as SQLite takes 999 `?` in all. */
+    val page: Int get() = (999 - values.size).coerceIn(1, PAGE)
+
     /** Whether the records of places to stay say if they pass. */
     val readsRecords =
         with(filters) { cost != null || dogs != null || has.isNotEmpty() || hasNot.isNotEmpty() || vehicle != null || roads != null || minNights != null || nearWater != null }

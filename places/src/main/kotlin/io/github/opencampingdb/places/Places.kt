@@ -281,7 +281,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         return read { release, laid ->
             val (own, found) = release.searchIndex { index(release.database) }.search(text, bounds = bounds, over = laid.searchIndex, without = laid.replacedRows).partition { it.isOver }
             fun count(filter: Filter) =
-                own.count { filter.takesOwn(laid.places.getValue(it.id)) } + found.filter { filter.takes(it.id) }.map { it.row }.chunked(PAGE).sumOf { rows ->
+                own.count { filter.takesOwn(laid.places.getValue(it.id)) } + found.filter { filter.takes(it.id) }.map { it.row }.chunked(filter.page).sumOf { rows ->
                     if (filter.readsRecords) {
                         rows(release.database, "rowid", rows, filter, readsRecords = true).count { filter.takes(it) }
                     } else {
@@ -352,8 +352,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
                 }
                 val sql = "SELECT CASE WHEN length(kind) <= 10000 THEN kind END, count(*) FROM places WHERE"
                 release.database.query("$sql ${filter.sql} GROUP BY kind", filter.values) { add(it.textOrNull(0), it.getInt(1)) }
-                // Fewer at a time when the filter has many values of its own, as SQLite takes 999 `?` in all.
-                for (some in laid.replaced.chunked((999 - filter.values.size).coerceIn(1, PAGE))) {
+                for (some in laid.replaced.chunked(filter.page)) {
                     release.database.query("$sql ${among("id", some)} AND ${filter.sqlByKey} GROUP BY kind", some + filter.values) { add(it.textOrNull(0), -it.getInt(1)) }
                 }
                 for (row in laid.places.values) if (filter.takesOwn(row)) add(row.kind, 1)
@@ -491,7 +490,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         }
     }
 
-    /** The rows whose `column`, `id` or `rowid`, is one of up to [PAGE] keys and for which the filter's SQL holds, in no set order. */
+    /** The rows whose `column`, `id` or `rowid`, is one of up to `filter.page` keys and for which the filter's SQL holds, in no set order. */
     private fun rows(database: SQLiteDatabase, column: String, keys: List<Any>, filter: Filter, readsRecords: Boolean): List<PlaceRow> {
         val sql = "SELECT ${PlaceRow.COLUMNS}, ${if (readsRecords) RECORD else "NULL"} FROM places WHERE ${among(column, keys)} AND ${filter.sqlByKey}"
         return database.query(sql, keys + filter.values) { PlaceRow(it) }
@@ -501,11 +500,11 @@ public class Places private constructor(private val updater: Updater) : Closeabl
     private inline fun each(database: SQLiteDatabase, laid: Laid, filter: Filter, readsRecords: Boolean, use: (PlaceRow) -> Unit) {
         for (row in laid.places.values) if (filter.holdsFor(row)) use(row)
         filter.ids?.let { ids ->
-            for (some in ids.filter { it !in laid.replaced }.chunked(PAGE)) rows(database, "id", some, filter, readsRecords).forEach(use)
+            for (some in ids.filter { it !in laid.replaced }.chunked(filter.page)) rows(database, "id", some, filter, readsRecords).forEach(use)
             return
         }
         val found = database.query("SELECT rowid, CASE WHEN length(id) <= 10000 THEN id END FROM places WHERE ${filter.sql}", filter.values) { row -> row.getLong(0).takeIf { it !in laid.replacedRows && filter.takes(row.textOrNull(1).orEmpty()) } }
-        for (some in found.filterNotNull().sorted().chunked(PAGE)) rows(database, "rowid", some, filter, readsRecords).forEach(use)
+        for (some in found.filterNotNull().sorted().chunked(filter.page)) rows(database, "rowid", some, filter, readsRecords).forEach(use)
     }
 
     /**
@@ -516,7 +515,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         val places = ArrayList<Pair<T, Place>>()
         val wanted = found.filter { filter.takes(id(it)) }
         var at = 0
-        var size = minOf(limit, PAGE)
+        var size = minOf(limit, filter.page)
         while (at < wanted.size && places.size < limit) {
             val some = wanted.subList(at, minOf(at + size, wanted.size))
             val rows = rows(database, column, some.filter { own(it) == null }.map(key), filter, readsRecords = true).associateBy<_, Any?> { if (column == "rowid") it.row else it.id }
@@ -529,7 +528,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             }
             at += some.size
             // More at a time where few pass, so a filter that leaves out most places takes few queries.
-            size = minOf(size * 2, PAGE)
+            size = minOf(size * 2, filter.page)
         }
         return places
     }
