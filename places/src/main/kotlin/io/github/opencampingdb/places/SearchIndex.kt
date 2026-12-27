@@ -1,10 +1,6 @@
 package io.github.opencampingdb.places
 
 import android.database.Cursor
-import android.util.JsonReader
-import android.util.JsonToken
-import java.io.IOException
-import java.io.StringReader
 import java.text.Normalizer
 import java.util.Locale
 
@@ -33,7 +29,7 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
         val end: Int,
     )
 
-    class Found(val row: Long, val distanceKm: Double?)
+    class Found(val row: Long, val id: String, val distanceKm: Double?)
 
     private class Match(val rank: Int, val distanceKm: Double?, val entry: Entry)
 
@@ -45,7 +41,7 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
      * every word, then the rest. Within each, the nearest to `near` comes
      * first, or without one, by the words of the name.
      */
-    fun search(text: String, near: Location?, kinds: Set<Kind>?, groups: Set<PlaceGroup>?): List<Found> {
+    fun search(text: String, near: Location? = null, bounds: Bounds? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null): List<Found> {
         val folded = Words().apply { fold(text) }.toByteArray()
         val wanted = folded.decodeToString().split(' ').drop(1).distinct().map { it.encodeToByteArray() }
         if (wanted.isEmpty()) return emptyList()
@@ -54,6 +50,7 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
         val found = ArrayList<Match>()
         for (entry in entries) {
             if (wantedKinds != null && entry.kind !in wantedKinds || wantedGroups != null && entry.group !in wantedGroups) continue
+            if (bounds != null && !bounds.contains(entry.lat, entry.lon)) continue
             val rank = rank(entry, wanted, folded) ?: continue
             found += Match(rank, near?.let { Geometry.distanceKm(it.lat, it.lon, entry.lat, entry.lon) }, entry)
         }
@@ -63,7 +60,7 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
             if (order == 0) order = compareWords(a.entry, b.entry)
             if (order == 0) a.entry.id.compareTo(b.entry.id) else order
         }
-        return found.map { Found(it.entry.row, it.distanceKm) }
+        return found.map { Found(it.entry.row, it.entry.id, it.distanceKm) }
     }
 
     private fun rank(entry: Entry, wanted: List<ByteArray>, text: ByteArray): Int? {
@@ -172,47 +169,27 @@ internal class SearchIndex private constructor(private val entries: List<Entry>,
 
         /** Reads only what is wanted, which is far quicker than the whole record. False when it is not JSON. */
         fun read(record: String): Boolean =
-            try {
-                JsonReader(StringReader(record)).use { json ->
-                    json.fields { name ->
-                        when (name) {
-                            "label" -> json.fields { if (it == "text") label = json.text() else json.skipValue() }
-                            "facts" -> json.fields { fact ->
-                                when (fact) {
-                                    "address" -> json.fields { part ->
-                                        when (part) {
-                                            "suburb" -> suburb = json.text()
-                                            "state" -> state = json.text()
-                                            else -> json.skipValue()
-                                        }
+            readJson(record) {
+                fields { name ->
+                    when (name) {
+                        "label" -> fields { if (it == "text") label = text() else skipValue() }
+                        "facts" -> fields { fact ->
+                            when (fact) {
+                                "address" -> fields { part ->
+                                    when (part) {
+                                        "suburb" -> suburb = text()
+                                        "state" -> state = text()
+                                        else -> skipValue()
                                     }
-                                    "locality" -> json.fields { if (it == "name") town = json.text() else json.skipValue() }
-                                    else -> json.skipValue()
                                 }
+                                "locality" -> fields { if (it == "name") town = text() else skipValue() }
+                                else -> skipValue()
                             }
-                            else -> json.skipValue()
                         }
+                        else -> skipValue()
                     }
                 }
-                true
-            } catch (_: IOException) {
-                false
-            } catch (_: IllegalStateException) {
-                false
-            } catch (_: NumberFormatException) {
-                // For `\u` and four letters that are not hex digits.
-                false
             }
-
-        /** Calls `read` at the value of each field, or passes over what is not an object. */
-        private inline fun JsonReader.fields(read: (String) -> Unit) {
-            if (peek() != JsonToken.BEGIN_OBJECT) return skipValue()
-            beginObject()
-            while (hasNext()) read(nextName())
-            endObject()
-        }
-
-        private fun JsonReader.text(): String? = if (peek() == JsonToken.STRING) nextString() else null.also { skipValue() }
     }
 
     /** Takes the places one row at a time: the rowid, the columns of [COLUMNS], then the record. */

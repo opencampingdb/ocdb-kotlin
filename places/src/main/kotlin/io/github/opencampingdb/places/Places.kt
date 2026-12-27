@@ -92,26 +92,30 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * @param groups Only these groups, such as [PlaceGroup.OVERNIGHT] for places to stay. Null means every group.
      * @param limit The most places to return.
      * @param includeClosed Whether to include places whose [Place.status] is [PlaceStatus.CLOSED].
+     * @param where Only places that pass these filters, such as `Where(cost = Where.Cost.FREE)`. Null means no filters.
      * @throws IllegalArgumentException when a number is out of range.
      * @throws PlacesException when the database cannot be read.
      */
-    public fun near(latitude: Double, longitude: Double, radiusKm: Double = 25.0, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 50, includeClosed: Boolean = false): List<NearbyPlace> {
+    public fun near(latitude: Double, longitude: Double, radiusKm: Double = 25.0, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 50, includeClosed: Boolean = false, where: Where? = null): List<NearbyPlace> {
         require(latitude in -90.0..90.0 && longitude in -180.0..180.0) { "near: latitude must be between -90 and 90 and longitude between -180 and 180" }
         require(radiusKm >= 0 && radiusKm.isFinite()) { "near: radiusKm must be a number 0 or more" }
         require(limit >= 0) { "near: limit must be 0 or more" }
-        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+        val filter = Filter("near", where = where, includeClosed = includeClosed)
+        // Copies, which another thread cannot change meanwhile.
+        val onlyKinds = kinds?.toSet()
+        val onlyGroups = groups?.toSet()
+        if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
         return read { release ->
             // By id, as a place on longitude 180 can be in both boxes.
             val found = HashMap<String, Double>()
-            locate(release.database, latitude, longitude, radiusKm, kinds, groups) { id, location ->
+            locate(release.database, latitude, longitude, radiusKm, onlyKinds, onlyGroups) { id, location ->
                 val distance = Geometry.distanceKm(latitude, longitude, location.lat, location.lon)
                 if (distance <= radiusKm) found[id] = distance
             }
-            // Sorted on distances and ids alone, so only the records of the places returned are read.
-            found.entries.sortedWith(compareBy({ it.value }, { it.key })).asSequence()
-                .mapNotNull { (id, distance) -> readable(release.database, id, includeClosed)?.let { NearbyPlace(it, distance) } }
-                .take(limit).toList()
+            // Sorted on distances and ids alone, so few records are read beyond those of the places returned.
+            val sorted = found.entries.sortedWith(compareBy({ it.value }, { it.key }))
+            readable(release.database, sorted, "id", { it.key }, { it.key }, limit, filter).map { (at, place) -> NearbyPlace(place, at.value) }
         }
     }
 
@@ -132,6 +136,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * @param groups Only these groups. Null means every group.
      * @param limit The most places to return.
      * @param includeClosed Whether to include places whose [Place.status] is [PlaceStatus.CLOSED].
+     * @param where Only places that pass these filters, such as `Where(cost = Where.Cost.FREE)`. Null means no filters.
      * @throws IllegalArgumentException when the route has no points, or a number is out of range.
      * @throws PlacesException when the database cannot be read.
      */
@@ -143,6 +148,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         groups: Set<PlaceGroup>? = null,
         limit: Int = 100,
         includeClosed: Boolean = false,
+        where: Where? = null,
     ): List<RoutePlace> {
         // A copy, which another thread cannot change after the checks.
         val points = route.toList()
@@ -151,21 +157,24 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         require(withinKm >= 0 && withinKm.isFinite()) { "along: withinKm must be a number 0 or more" }
         require(fromKm >= 0 && fromKm.isFinite()) { "along: fromKm must be a number 0 or more" }
         require(limit >= 0) { "along: limit must be 0 or more" }
-        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+        val filter = Filter("along", where = where, includeClosed = includeClosed)
+        // Copies, which another thread cannot change meanwhile.
+        val onlyKinds = kinds?.toSet()
+        val onlyGroups = groups?.toSet()
+        if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
         val line = Route(points, withinKm, fromKm)
         return read { release ->
             val found = HashMap<String, Route.Nearest>()
             for (part in line.parts) {
-                locate(release.database, part.centre.lat, part.centre.lon, part.radiusKm, kinds, groups) { id, location ->
+                locate(release.database, part.centre.lat, part.centre.lon, part.radiusKm, onlyKinds, onlyGroups) { id, location ->
                     val nearest = line.nearest(location, part)
                     val before = found[id]
                     if (nearest.distanceKm <= withinKm && (before == null || nearest.isNearerThan(before))) found[id] = nearest
                 }
             }
-            found.entries.sortedWith(compareBy({ it.value.alongKm }, { it.value.distanceKm }, { it.key })).asSequence()
-                .mapNotNull { (id, nearest) -> readable(release.database, id, includeClosed)?.let { RoutePlace(it, nearest.distanceKm, nearest.alongKm) } }
-                .take(limit).toList()
+            val sorted = found.entries.sortedWith(compareBy({ it.value.alongKm }, { it.value.distanceKm }, { it.key }))
+            readable(release.database, sorted, "id", { it.key }, { it.key }, limit, filter).map { (at, place) -> RoutePlace(place, at.value.distanceKm, at.value.alongKm) }
         }
     }
 
@@ -188,22 +197,129 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * @param groups Only these groups. Null means every group.
      * @param limit The most places to return.
      * @param includeClosed Whether to include places whose [Place.status] is [PlaceStatus.CLOSED].
+     * @param where Only places that pass these filters, such as `Where(cost = Where.Cost.FREE)`. Null means no filters.
+     * @param bounds Only places in this box, such as the map on screen. Null means places anywhere.
      * @throws IllegalArgumentException when a number is out of range.
      * @throws PlacesException when the database cannot be read.
      */
-    public fun search(text: String, near: Location? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 20, includeClosed: Boolean = false): List<FoundPlace> {
+    public fun search(text: String, near: Location? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, limit: Int = 20, includeClosed: Boolean = false, where: Where? = null, bounds: Bounds? = null): List<FoundPlace> {
         require(near == null || near.isOnEarth) { "search: lat must be between -90 and 90 and lon between -180 and 180" }
         require(limit >= 0) { "search: limit must be 0 or more" }
-        if (limit == 0 || kinds?.isEmpty() == true || groups?.isEmpty() == true) return emptyList()
+        val filter = Filter("search", where = where, includeClosed = includeClosed)
+        bounds?.check("search")
+        // Copies, which another thread cannot change meanwhile.
+        val onlyKinds = kinds?.toSet()
+        val onlyGroups = groups?.toSet()
+        if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
         return read { release ->
-            release.searchIndex { index(release.database) }.search(text, near, kinds, groups).asSequence()
-                .mapNotNull { found ->
-                    query(release.database, "SELECT $RECORD FROM places WHERE rowid = ?", listOf(found.row)) { it.textOrNull(0) }
-                        .firstOrNull()?.let(::readable)?.takeIf { includeClosed || it.status != PlaceStatus.CLOSED }?.let { FoundPlace(it, found.distanceKm) }
-                }
-                .take(limit).toList()
+            val found = release.searchIndex { index(release.database) }.search(text, near, bounds, onlyKinds, onlyGroups)
+            readable(release.database, found, "rowid", { it.row }, { it.id }, limit, filter).map { (at, place) -> FoundPlace(place, at.distanceKm) }
         }
+    }
+
+    /**
+     * How many places a search matches, and how many more its filters hide.
+     * The parameters are as for [search], and it is as slow the first time.
+     *
+     * @throws IllegalArgumentException when a number is out of range.
+     * @throws PlacesException when the database cannot be read.
+     */
+    public fun countSearch(text: String, bounds: Bounds? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, where: Where? = null, includeClosed: Boolean = false): SearchCounts {
+        val filter = Filter("countSearch", kinds = kinds, groups = groups, where = where, includeClosed = includeClosed)
+        val everything = Filter("countSearch", includeClosed = includeClosed)
+        bounds?.check("countSearch")
+        return read { release ->
+            val found = release.searchIndex { index(release.database) }.search(text, bounds = bounds)
+            fun count(filter: Filter) =
+                found.filter { filter.takes(it.id) }.map { it.row }.chunked(PAGE).sumOf { rows ->
+                    if (filter.readsRecords) {
+                        rows(release.database, "rowid", rows, filter, readsRecords = true).count { filter.takes(it) }
+                    } else {
+                        query(release.database, "SELECT count(*) FROM places WHERE ${among("rowid", rows)} AND ${filter.sqlByKey}", rows + filter.values) { it.getInt(0) }.first()
+                    }
+                }
+            val total = count(filter)
+            SearchCounts(total, if (kinds == null && groups == null && where == null) 0 else count(everything) - total)
+        }
+    }
+
+    // Maps and counts
+
+    /**
+     * Every place the filters let through, in brief and by id, for a map or a list.
+     *
+     * Without `bounds` it covers the whole release, up to 100,000 places,
+     * which takes seconds on a phone. So call it off the main thread.
+     *
+     * @param bounds Only places in this box. Null means places anywhere.
+     * @param kinds Only these kinds. Null means every kind.
+     * @param groups Only these groups, such as [PlaceGroup.OVERNIGHT] for places to stay. Null means every group.
+     * @param where Only places that pass these filters, such as `Where(cost = Where.Cost.FREE)`. Null means no filters.
+     * @param includeClosed Whether to include places whose [PlaceSummary.status] is [PlaceStatus.CLOSED].
+     * @throws IllegalArgumentException when a number is out of range.
+     * @throws PlacesException when the database cannot be read.
+     */
+    public fun list(bounds: Bounds? = null, kinds: Set<Kind>? = null, groups: Set<PlaceGroup>? = null, where: Where? = null, includeClosed: Boolean = false): List<PlaceSummary> {
+        val filter = Filter("list", bounds, kinds, groups, where, includeClosed)
+        val places = ArrayList<PlaceSummary>()
+        // One copy of each kind, status and so on for all the places of it.
+        val words = HashMap<String, String>()
+        read { release -> each(release.database, filter, readsRecords = true) { row -> if (filter.takes(row)) row.summary { words.getOrPut(it) { it } }?.let(places::add) } }
+        return places.apply { sortBy { it.id } }
+    }
+
+    /**
+     * How many places the filters let through, by kind and by their answers to
+     * `facts`, and how many more only do not say.
+     *
+     * The other parameters are as for [list]. Call it off the main thread, as
+     * it reads the record of each place it counts when it is given `facts` or filters.
+     *
+     * @throws IllegalArgumentException when a number is out of range.
+     * @throws PlacesException when the database cannot be read.
+     */
+    public fun counts(
+        facts: Set<YesNoFact> = emptySet(),
+        bounds: Bounds? = null,
+        kinds: Set<Kind>? = null,
+        groups: Set<PlaceGroup>? = null,
+        where: Where? = null,
+        includeClosed: Boolean = false,
+    ): PlaceCounts {
+        val filter = Filter("counts", bounds, kinds, groups, where, includeClosed)
+        // A copy, which another thread cannot change after the check.
+        val asked = facts.toList()
+        Filter.checkNames(asked, "counts: facts")
+        val yes = IntArray(asked.size)
+        val no = IntArray(asked.size)
+        val byKind = HashMap<Kind, Int>()
+        var unknown = 0
+        read { release ->
+            if (asked.isEmpty() && filter.isAllSql) {
+                query(release.database, "SELECT CASE WHEN length(kind) <= 10000 THEN kind END, count(*) FROM places WHERE ${filter.sql} GROUP BY kind", filter.values) {
+                    val kind = Kind(it.textOrNull(0).orEmpty())
+                    byKind[kind] = (byKind[kind] ?: 0) + it.getInt(1)
+                }
+                return@read
+            }
+            each(release.database, filter, readsRecords = asked.isNotEmpty() || filter.readsRecords) { row ->
+                if (filter.takes(row)) {
+                    val kind = Kind(row.kind.orEmpty())
+                    byKind[kind] = (byKind[kind] ?: 0) + 1
+                    asked.forEachIndexed { i, fact ->
+                        when (row.record?.facts?.get(fact.value)) {
+                            true -> yes[i] += 1
+                            false -> no[i] += 1
+                        }
+                    }
+                } else if (filter.leavesOutUnknown && filter.takes(row, withUnknown = true)) {
+                    unknown += 1
+                }
+            }
+        }
+        val total = byKind.values.sum()
+        return PlaceCounts(total, unknown, byKind, asked.withIndex().associate { (i, fact) -> fact to PlaceCounts.Answers(yes[i], no[i], total - yes[i] - no[i]) })
     }
 
     /**
@@ -276,7 +392,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         // By rowid, which always moves on, whatever a damaged id holds.
         var last = Long.MIN_VALUE
         while (true) {
-            val rows = query(database, "SELECT rowid, $columns FROM places WHERE rowid > ? ORDER BY rowid LIMIT 500", listOf(last)) { it.getLong(0) to read(it) }
+            val rows = query(database, "SELECT rowid, $columns FROM places WHERE rowid > ? ORDER BY rowid LIMIT $PAGE", listOf(last)) { it.getLong(0) to read(it) }
             val next = rows.lastOrNull()?.first ?: return
             // A damaged file can answer rows out of order, which would never end.
             if (next <= last) throw SQLiteDatabaseCorruptException("its rows are out of order").let { PlacesException("the database could not be read: ${it.message}", it) }
@@ -324,9 +440,47 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         }
     }
 
-    /** The place, or null when its record cannot be read, or it is closed and closed ones are not wanted. */
-    private fun readable(database: SQLiteDatabase, id: String, includeClosed: Boolean): Place? =
-        row(database, id)?.record?.let(::readable)?.takeIf { includeClosed || it.status != PlaceStatus.CLOSED }
+    /** The rows whose `column`, `id` or `rowid`, is one of up to [PAGE] keys and for which the filter's SQL holds, in no set order. */
+    private fun rows(database: SQLiteDatabase, column: String, keys: List<Any>, filter: Filter, readsRecords: Boolean): List<PlaceRow> {
+        val sql = "SELECT ${PlaceRow.COLUMNS}, ${if (readsRecords) RECORD else "NULL"} FROM places WHERE ${among(column, keys)} AND ${filter.sqlByKey}"
+        return query(database, sql, keys + filter.values, ::PlaceRow)
+    }
+
+    private fun among(column: String, keys: List<Any>) = "$column IN (${keys.joinToString(", ") { "?" }})"
+
+    /** Calls `use` with every row for which the filter's SQL holds and whose id it takes. Records are read a few at a time, so other threads' calls get their turn on the connection. */
+    private inline fun each(database: SQLiteDatabase, filter: Filter, readsRecords: Boolean, use: (PlaceRow) -> Unit) {
+        filter.ids?.let { ids ->
+            for (some in ids.chunked(PAGE)) rows(database, "id", some, filter, readsRecords).forEach(use)
+            return
+        }
+        val found = query(database, "SELECT rowid, CASE WHEN length(id) <= 10000 THEN id END FROM places WHERE ${filter.sql}", filter.values) { row -> row.getLong(0).takeIf { filter.takes(row.textOrNull(1).orEmpty()) } }
+        for (some in found.filterNotNull().sorted().chunked(PAGE)) rows(database, "rowid", some, filter, readsRecords).forEach(use)
+    }
+
+    /**
+     * The first `limit` of the places found that pass the filter, each found
+     * by its `column`, `id` or `rowid`. One whose record cannot be read is left out.
+     */
+    private fun <T> readable(database: SQLiteDatabase, found: List<T>, column: String, key: (T) -> Any, id: (T) -> String, limit: Int, filter: Filter): List<Pair<T, Place>> {
+        val places = ArrayList<Pair<T, Place>>()
+        val wanted = found.filter { filter.takes(id(it)) }
+        var at = 0
+        var size = minOf(limit, PAGE)
+        while (at < wanted.size && places.size < limit) {
+            val some = wanted.subList(at, minOf(at + size, wanted.size))
+            val rows = rows(database, column, some.map(key), filter, readsRecords = true).associateBy<_, Any?> { if (column == "rowid") it.row else it.id }
+            for (one in some) {
+                if (places.size == limit) break
+                val place = rows[key(one)]?.takeIf { filter.takes(it) }?.text?.let(::readable) ?: continue
+                places += one to place
+            }
+            at += some.size
+            // More at a time where few pass, so a filter that leaves out most places takes few queries.
+            size = minOf(size * 2, PAGE)
+        }
+        return places
+    }
 
     private fun resolve(database: SQLiteDatabase, id: String): String? {
         if (query(database, "SELECT 1 FROM places WHERE id = ?", listOf(id)) { }.isNotEmpty()) return id
@@ -349,6 +503,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
     public companion object {
         /** The record, or null when it is over 60 times the longest there is: Android fails to read a row over 2 MB. */
         private const val RECORD = "CASE WHEN length(record) <= 400000 THEN record END"
+
+        /** How many places are read at a time. SQLite takes 999 `?` on every Android. */
+        private const val PAGE = 500
 
         /** The newest `format_version` this package reads. Releases of this format or lower are read, whatever their `format_minor`. */
         public const val SUPPORTED_FORMAT_VERSION: Int = 13

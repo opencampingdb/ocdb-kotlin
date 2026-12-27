@@ -217,6 +217,70 @@ public class PlaceLabel internal constructor(json: JSONObject) {
     }
 }
 
+/** The name of a yes or no fact, to filter by or count. */
+@JvmInline
+public value class YesNoFact(override val value: String) : OpenValue {
+    override fun toString(): String = value
+
+    public companion object {
+        public val POWER: YesNoFact = YesNoFact("power")
+        public val TENTS: YesNoFact = YesNoFact("tents")
+        public val TOILETS: YesNoFact = YesNoFact("toilets")
+        public val SHOWERS: YesNoFact = YesNoFact("showers")
+        public val DRINKING_WATER: YesNoFact = YesNoFact("drinking_water")
+        public val DUMP_STATION: YesNoFact = YesNoFact("dump_station")
+        public val WHEELCHAIR: YesNoFact = YesNoFact("wheelchair")
+        public val GENERATORS: YesNoFact = YesNoFact("generators")
+        public val MOTORHOMES: YesNoFact = YesNoFact("motorhomes")
+        public val CAMPER_TRAILERS: YesNoFact = YesNoFact("camper_trailers")
+        public val MOTORBIKES: YesNoFact = YesNoFact("motorbikes")
+        public val BIG_RIGS: YesNoFact = YesNoFact("big_rigs")
+        public val NON_DRINKING_WATER: YesNoFact = YesNoFact("non_drinking_water")
+        public val LAUNDRY: YesNoFact = YesNoFact("laundry")
+        public val KITCHEN: YesNoFact = YesNoFact("kitchen")
+        public val BBQ: YesNoFact = YesNoFact("bbq")
+        public val DRIVE_THROUGH: YesNoFact = YesNoFact("drive_through")
+        public val ENSUITE_SITES: YesNoFact = YesNoFact("ensuite_sites")
+        public val BINS: YesNoFact = YesNoFact("bins")
+        public val PICNIC_TABLES: YesNoFact = YesNoFact("picnic_tables")
+        public val CAMPFIRES: YesNoFact = YesNoFact("campfires")
+        public val CABINS: YesNoFact = YesNoFact("cabins")
+        public val PUB: YesNoFact = YesNoFact("pub")
+        public val SWIMMING: YesNoFact = YesNoFact("swimming")
+        public val FISHING: YesNoFact = YesNoFact("fishing")
+        public val WALKING_TRACKS: YesNoFact = YesNoFact("walking_tracks")
+        public val SCENERY: YesNoFact = YesNoFact("scenery")
+        public val WILDLIFE: YesNoFact = YesNoFact("wildlife")
+        public val PLAYGROUND: YesNoFact = YesNoFact("playground")
+        public val GAMES_ROOM: YesNoFact = YesNoFact("games_room")
+        public val SHADE: YesNoFact = YesNoFact("shade")
+        public val CYCLING_TRACKS: YesNoFact = YesNoFact("cycling_tracks")
+        public val OFFROAD_TRACKS: YesNoFact = YesNoFact("offroad_tracks")
+        public val BOAT_RAMP_NEARBY: YesNoFact = YesNoFact("boat_ramp_nearby")
+        public val NEAR_ROAD: YesNoFact = YesNoFact("near_road")
+        public val TELSTRA_SIGNAL: YesNoFact = YesNoFact("telstra_signal")
+        public val MOBILE_SIGNAL: YesNoFact = YesNoFact("mobile_signal")
+        public val WIFI: YesNoFact = YesNoFact("wifi")
+        public val TV_RECEPTION: YesNoFact = YesNoFact("tv_reception")
+        public val PET_SITTING: YesNoFact = YesNoFact("pet_sitting")
+        public val FUEL: YesNoFact = YesNoFact("fuel")
+        public val LPG: YesNoFact = YesNoFact("lpg")
+        public val AIR: YesNoFact = YesNoFact("air")
+        public val HOT_WATER: YesNoFact = YesNoFact("hot_water")
+        public val CAR_WASH: YesNoFact = YesNoFact("car_wash")
+        public val VEHICLE_STORAGE: YesNoFact = YesNoFact("vehicle_storage")
+        public val SELF_CONTAINED_ONLY: YesNoFact = YesNoFact("self_contained_only")
+        public val CROCODILES: YesNoFact = YesNoFact("crocodiles")
+        public val SHARKS: YesNoFact = YesNoFact("sharks")
+        public val MARINE_STINGERS: YesNoFact = YesNoFact("marine_stingers")
+        public val SEASONAL_CLOSURE: YesNoFact = YesNoFact("seasonal_closure")
+        public val DANGEROUS_WHEN_WET: YesNoFact = YesNoFact("dangerous_when_wet")
+        public val OVER_50S: YesNoFact = YesNoFact("over_50s")
+        public val NUDIST: YesNoFact = YesNoFact("nudist")
+        public val BOOKING_REQUIRED: YesNoFact = YesNoFact("booking_required")
+    }
+}
+
 /** The facts of a place. Every fact is optional: a missing fact means not known, never no and never safe. */
 public class Facts internal constructor(json: JSONObject) {
     /**
