@@ -9,8 +9,8 @@ public class UpdateResult internal constructor(
     /** Set when [status] is [Status.FAILED]. */
     public val reason: UpdateFailure? = null,
     /**
-     * Set when [status] is [Status.UPDATED]: false when the new release is
-     * open but could not be stored (a full disk, say), so the next launch
+     * Set when [status] is [Status.UPDATED], or [Status.READY] for a release this check got: false when the new release is
+     * here but could not be stored (a full disk, say), so the next launch
      * starts from the older copy again, unless a later check can store it. [message] says why.
      */
     public val stored: Boolean? = null,
@@ -19,6 +19,8 @@ public class UpdateResult internal constructor(
      * when changesets did not apply and the whole database was downloaded instead.
      */
     public val message: String? = null,
+    /** The release that waits for [Places.swapIn], if one does, whatever the [status]. */
+    public val waitingVersion: String? = null,
 ) {
     public enum class Status {
         /** The latest release is the one already open, so nothing was downloaded. */
@@ -26,6 +28,12 @@ public class UpdateResult internal constructor(
 
         /** A new release was checked, stored and opened. The same [Places] now answers from it: show it again. */
         UPDATED,
+
+        /**
+         * With `holdsUpdates` only: a new release was checked and stored, now or before, and waits for
+         * [Places.swapIn]. [waitingVersion] names it.
+         */
+        READY,
 
         /**
          * The manifest names a release made before the open one (a stale or
@@ -43,13 +51,13 @@ public class UpdateResult internal constructor(
         FAILED,
     }
 
-    private val values get() = listOf(status, dataVersion, reason, stored, message)
+    private val values get() = listOf(status, dataVersion, reason, stored, message, waitingVersion)
 
     override fun equals(other: Any?): Boolean = other is UpdateResult && values == other.values
 
     override fun hashCode(): Int = values.hashCode()
 
-    override fun toString(): String = describe("UpdateResult", listOf("status", "dataVersion", "reason", "stored", "message"), values)
+    override fun toString(): String = describe("UpdateResult", listOf("status", "dataVersion", "reason", "stored", "message", "waitingVersion"), values)
 }
 
 /** Why an update failed. A later version may add to these, so a `when` over them needs an `else`. */

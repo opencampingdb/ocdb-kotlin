@@ -120,6 +120,7 @@ class TestRelease(
     private val folder: File,
     n: Int = 1,
     places: List<JSONObject> = fixturePlaces(),
+    merged: List<JSONObject> = ndjson("merged.ndjson"),
     /** Earlier releases to make changesets from. */
     from: List<TestRelease> = emptyList(),
     daily: List<TestRelease> = emptyList(),
@@ -145,7 +146,6 @@ class TestRelease(
     val manifest = JSONObject(fixture("manifest.json").decodeToString())
 
     init {
-        val merged = ndjson("merged.ndjson")
         makeDatabase(database, schema) { db ->
             db.beginTransaction()
             db.execSQL(
@@ -356,6 +356,7 @@ internal class TestScope {
     fun release(
         n: Int = 1,
         places: List<JSONObject> = fixturePlaces(),
+        merged: List<JSONObject> = ndjson("merged.ndjson"),
         from: List<TestRelease> = emptyList(),
         daily: List<TestRelease> = emptyList(),
         carry: TestRelease? = null,
@@ -367,7 +368,7 @@ internal class TestScope {
         manifestVersion: String = dataVersion,
         generated: String = "2026-12-${padded(n, 2)}T00:00:00Z",
         edit: (JSONObject) -> Unit = { },
-    ) = TestRelease(folder().file, n, places, from, daily, carry, layout, formatVersion, manifestFormat, manifestLayout, dataVersion, manifestVersion, generated, edit)
+    ) = TestRelease(folder().file, n, places, merged, from, daily, carry, layout, formatVersion, manifestFormat, manifestLayout, dataVersion, manifestVersion, generated, edit)
 
     /** Opens the folder as a new launch of an app would. */
     suspend fun launch(
@@ -377,21 +378,23 @@ internal class TestScope {
         checks: Boolean = false,
         downloads: Boolean = true,
         layouts: List<Int> = listOf(3),
+        holds: Boolean = false,
+        own: OwnData = OwnData(),
         rewrite: ((String) -> String)? = null,
         onUpdate: ((UpdateResult) -> Unit)? = null,
         faults: (FaultyStore) -> Unit = { },
     ): Launched {
         val store = FaultyStore(folder.file).also(faults)
-        val places = Places.open({ store }, Updater.Settings(bundled, MANIFEST_URL, rewrite, server, onUpdate, layouts), checks, downloads)
+        val places = Places.open({ store }, Updater.Settings(bundled, MANIFEST_URL, rewrite, server, onUpdate, layouts, holds, CheckedOwn(own)), checks, downloads)
         opened += places
         return Launched(places, store)
     }
 
-    suspend fun opened(release: TestRelease = release(), faults: (FaultyStore) -> Unit = { }): Opened {
+    suspend fun opened(release: TestRelease = release(), holds: Boolean = false, faults: (FaultyStore) -> Unit = { }): Opened {
         val server = Server()
         val folder = folder()
         server.publish(release)
-        val launched = launch(folder, server, faults = faults)
+        val launched = launch(folder, server, holds = holds, faults = faults)
         server.forgetRequests()
         return Opened(server, folder, release, launched.places, launched.store)
     }

@@ -247,6 +247,39 @@ class UpdateTests {
         assertEquals(copy.folder.expected(), copy.folder.files)
     }
 
+    @Test fun swapsInTheReleaseThatWaitsOnceTheOpenOneIsFoundDamaged() = test {
+        val copy = damaged()
+        val places = launch(copy.folder, copy.server, holds = true).places
+        copy.server.publish(release(2, copy.places))
+        assertEquals(UpdateResult.Status.READY, places.update().status)
+        assertThrows(PlacesException::class.java) { places.all() }
+        assertEquals(updated(2), places.update())
+        assertEquals(400, places.all().size)
+        assertEquals(UpdateResult.Status.UP_TO_DATE, places.update().status)
+        assertEquals(1, copy.folder.databases.size)
+    }
+
+    @Test fun swapsInTheReplacementOfADamagedCopyAtOnceThoughUpdatesAreHeld() = test {
+        val copy = damaged()
+        val places = launch(copy.folder, copy.server, holds = true).places
+        assertThrows(PlacesException::class.java) { places.all() }
+        copy.server.publish(release(3, copy.places))
+        assertEquals(updated(3), places.update())
+        assertEquals(null, places.waitingVersion)
+        assertEquals(400, places.all().size)
+        assertEquals(copy.folder.expected(), copy.folder.files)
+    }
+
+    @Test fun notesDamageToTheCopyTheNextLaunchOpensThoughANewerOneWaits() = test {
+        val copy = damaged()
+        val places = launch(copy.folder, copy.server, holds = true) { it.failsPointer = true }.places
+        copy.server.publish(release(2, copy.places))
+        val result = places.update()
+        assertEquals(UpdateResult.Status.READY to false, result.status to result.stored)
+        assertThrows(PlacesException::class.java) { places.all() }
+        assertTrue("damaged.txt" in copy.folder.files)
+    }
+
     @Test fun aLaunchAfterACopyWasFoundDamagedReplacesIt() = test {
         // With no signal, from the same release in the app.
         val offline = damaged()
@@ -687,7 +720,7 @@ class UpdateTests {
         assertEquals(true, updater.update().stored)
         store.failsPointerRead = false
         // What a query under way holds: its file goes only after it.
-        val reader = checkNotNull(updater.current)
+        val reader = checkNotNull(updater.copies.read)
         assertTrue(reader.acquire())
         first.server.publish(release(3))
         assertEquals(true, updater.update().stored)

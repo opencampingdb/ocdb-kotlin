@@ -81,20 +81,27 @@ public class SearchCounts internal constructor(
     override fun toString(): String = "SearchCounts(total=$total, hidden=$hidden)"
 }
 
-/** A row of the `places` table, for a query of [COLUMNS]. */
-internal class PlaceRow(row: Cursor) {
-    val row = row.getLong(0)
-    val id = row.textOrNull(1)
-    val kind = row.textOrNull(2)
-    val group = row.textOrNull(3)
-    private val lat = row.doubleOrNull(4)
-    private val lon = row.doubleOrNull(5)
-    private val name = row.textOrNull(6)
-    private val status = row.textOrNull(7)
-    private val standing = row.textOrNull(8)
-
+/** A row of the `places` table, or a place of the app's own as one. */
+internal class PlaceRow(
+    val row: Long,
+    val id: String?,
+    val kind: String?,
+    val group: String?,
+    val lat: Double?,
+    val lon: Double?,
+    val name: String?,
+    val status: String?,
+    val standing: String?,
+    /** Only a place of the app's own has it here. */
+    val state: String?,
     /** The whole record, or null when it is not text, or too long, or not asked for. */
-    val text = row.textOrNull(9)
+    val text: String?,
+) {
+    /** For a query of [COLUMNS] and the record. */
+    constructor(row: Cursor) : this(
+        row.getLong(0), row.textOrNull(1), row.textOrNull(2), row.textOrNull(3), row.doubleOrNull(4), row.doubleOrNull(5), row.textOrNull(6), row.textOrNull(7), row.textOrNull(8),
+        null, row.textOrNull(9),
+    )
 
     /** What the record says, or null when it cannot be read. */
     val record: PlaceRecord? by lazy(LazyThreadSafetyMode.NONE) { text?.let(PlaceRecord::read) }

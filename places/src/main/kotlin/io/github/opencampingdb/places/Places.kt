@@ -50,38 +50,87 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      * When a read has found the open copy damaged, it downloads the whole
      * database, even of the same release.
      *
-     * Once a day is plenty. Calls made while one runs share it. Cancelling the
+     * With `holdsUpdates`, a newer release waits for [swapIn] and the status is [UpdateResult.Status.READY].
+     *
+     * Once a day is plenty. Calls made while one runs share it, whatever version they name. Cancelling the
      * calling coroutine stops the run, unless another call, or the check
      * [open] started, is also waiting for it.
+     *
+     * @param knownDataVersion The newest release the app has heard of, such as the recent list names. When it is the
+     *   newest one here, open or waiting for [swapIn], no request is made, unless a read has found that copy damaged.
      */
-    public suspend fun update(): UpdateResult = updater.update()
+    public suspend fun update(knownDataVersion: String? = null): UpdateResult = updater.update(knownDataVersion)
+
+    /** The release that waits for [swapIn], or null when none does. Only `holdsUpdates` makes one wait. */
+    public val waitingVersion: String? get() = updater.copies.waiting?.info?.dataVersion
+
+    /**
+     * Swaps in the release that waits, so that every read after it answers from that one.
+     *
+     * @return False when none waits. A read already running finishes on the old one.
+     */
+    public fun swapIn(): Boolean = updater.swapIn()
 
     /** Stops a check that is running and closes the database. The files stay for the next [open]. */
     override fun close(): Unit = updater.close()
+
+    // The app's own data
+
+    /**
+     * Lays the app's own places, edits and links over the release, in place of those laid before.
+     *
+     * Every read then answers with them, and so it does from each release swapped in later. `OwnData()` takes them all
+     * off. The package keeps them in memory only, so give them to [open] as `own` at each launch.
+     *
+     * ```kotlin
+     * places.setOwn(
+     *     OwnData(
+     *         places = listOf(OwnPlace("local_1", Kind.FREE_CAMP, Location(-35.1, 149.2), name = "Creek Flat", facts = mapOf("toilets" to true))),
+     *         edits = listOf(PlaceEdit("ocdb_01J00000000000000000000001", mapOf("name" to "New name", "facts" to mapOf("showers" to true, "fee" to null)))),
+     *         links = mapOf("local_2" to "ocdb_01J00000000000000000000008"),
+     *     ),
+     * )
+     * ```
+     *
+     * This only checks and copies the data. The first read after it, and after a [swapIn] that follows it, lays the
+     * data, and other reads wait for that: it can take some seconds on a phone when there are thousands of edits.
+     * [open] and updates lay it over a release before anything reads that.
+     *
+     * @throws IllegalArgumentException when something in it is not right. Nothing changes then.
+     */
+    public fun setOwn(data: OwnData) {
+        updater.own = CheckedOwn(data)
+    }
+
+    /**
+     * The place as the release has it, without the app's own data, following merges and the app's links. Null for a
+     * place of the app's own. For telling when the release has caught up with an edit.
+     *
+     * @throws PlacesException when the database or the place's record cannot be read.
+     */
+    public fun released(id: String): Place? = read { release, laid -> inRelease(release.database, laid.follow(id))?.let { record(release.database, it) } }
 
     // Places
 
     /**
      * The place with this id, following a merged id to the place it became.
-     * Null when the id was removed.
+     * Null when the id was removed, or the app hides it.
      *
      * @throws PlacesException when the database or the place's record cannot be read.
      */
     public operator fun get(id: String): Place? =
-        read { release ->
-            val now = resolve(release.database, id) ?: return null
-            val row = row(release.database, now) ?: return null
-            // Not null, which says the place was removed.
-            Place.fromRecord(row.record ?: throw PlacesException("the record of $now is not text that can be read"))
+        read { release, laid ->
+            val now = resolve(release.database, laid, id) ?: return null
+            laid.places[now]?.text?.let(Place::fromRecord) ?: record(release.database, now)
         }
 
     /**
-     * The id a stored id points at now: itself, or the place it was merged
-     * into. Null when it was removed. Use it to move a saved favourite or note.
+     * The id a stored id points at now: itself, the place it was merged
+     * into, or where the app's own links lead. Null when it was removed or the app hides it. Use it to move a saved favourite or note.
      *
      * @throws PlacesException when the database cannot be read.
      */
-    public fun resolveId(id: String): String? = read { resolve(it.database, id) }
+    public fun resolveId(id: String): String? = read { release, laid -> resolve(release.database, laid, id) }
 
     /**
      * Places within a distance of a point, nearest first. One whose record
@@ -106,16 +155,16 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         val onlyGroups = groups?.toSet()
         if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
-        return read { release ->
+        return read { release, laid ->
             // By id, as a place on longitude 180 can be in both boxes.
             val found = HashMap<String, Double>()
-            locate(release.database, latitude, longitude, radiusKm, onlyKinds, onlyGroups) { id, location ->
+            locate(release.database, laid, latitude, longitude, radiusKm, onlyKinds, onlyGroups) { id, location ->
                 val distance = Geometry.distanceKm(latitude, longitude, location.lat, location.lon)
                 if (distance <= radiusKm) found[id] = distance
             }
             // Sorted on distances and ids alone, so few records are read beyond those of the places returned.
             val sorted = found.entries.sortedWith(compareBy({ it.value }, { it.key }))
-            readable(release.database, sorted, "id", { it.key }, { it.key }, limit, filter).map { (at, place) -> NearbyPlace(place, at.value) }
+            readable(release.database, sorted, "id", { it.key }, { laid.places[it.key] }, { it.key }, limit, filter).map { (at, place) -> NearbyPlace(place, at.value) }
         }
     }
 
@@ -164,17 +213,17 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
         val line = Route(points, withinKm, fromKm)
-        return read { release ->
+        return read { release, laid ->
             val found = HashMap<String, Route.Nearest>()
             for (part in line.parts) {
-                locate(release.database, part.centre.lat, part.centre.lon, part.radiusKm, onlyKinds, onlyGroups) { id, location ->
+                locate(release.database, laid, part.centre.lat, part.centre.lon, part.radiusKm, onlyKinds, onlyGroups) { id, location ->
                     val nearest = line.nearest(location, part)
                     val before = found[id]
                     if (nearest.distanceKm <= withinKm && (before == null || nearest.isNearerThan(before))) found[id] = nearest
                 }
             }
             val sorted = found.entries.sortedWith(compareBy({ it.value.alongKm }, { it.value.distanceKm }, { it.key }))
-            readable(release.database, sorted, "id", { it.key }, { it.key }, limit, filter).map { (at, place) -> RoutePlace(place, at.value.distanceKm, at.value.alongKm) }
+            readable(release.database, sorted, "id", { it.key }, { laid.places[it.key] }, { it.key }, limit, filter).map { (at, place) -> RoutePlace(place, at.value.distanceKm, at.value.alongKm) }
         }
     }
 
@@ -212,9 +261,9 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         val onlyGroups = groups?.toSet()
         if (limit == 0 || onlyKinds?.isEmpty() == true || onlyGroups?.isEmpty() == true) return emptyList()
 
-        return read { release ->
-            val found = release.searchIndex { index(release.database) }.search(text, near, bounds, onlyKinds, onlyGroups)
-            readable(release.database, found, "rowid", { it.row }, { it.id }, limit, filter).map { (at, place) -> FoundPlace(place, at.distanceKm) }
+        return read { release, laid ->
+            val found = release.searchIndex { index(release.database) }.search(text, near, bounds, onlyKinds, onlyGroups, laid.searchIndex, laid.replacedRows)
+            readable(release.database, found, "rowid", { it.row }, { if (it.isOver) laid.places[it.id] else null }, { it.id }, limit, filter).map { (at, place) -> FoundPlace(place, at.distanceKm) }
         }
     }
 
@@ -229,14 +278,14 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         val filter = Filter("countSearch", kinds = kinds, groups = groups, where = where, includeClosed = includeClosed)
         val everything = Filter("countSearch", includeClosed = includeClosed)
         bounds?.check("countSearch")
-        return read { release ->
-            val found = release.searchIndex { index(release.database) }.search(text, bounds = bounds)
+        return read { release, laid ->
+            val (own, found) = release.searchIndex { index(release.database) }.search(text, bounds = bounds, over = laid.searchIndex, without = laid.replacedRows).partition { it.isOver }
             fun count(filter: Filter) =
-                found.filter { filter.takes(it.id) }.map { it.row }.chunked(PAGE).sumOf { rows ->
+                own.count { filter.takesOwn(laid.places.getValue(it.id)) } + found.filter { filter.takes(it.id) }.map { it.row }.chunked(PAGE).sumOf { rows ->
                     if (filter.readsRecords) {
                         rows(release.database, "rowid", rows, filter, readsRecords = true).count { filter.takes(it) }
                     } else {
-                        query(release.database, "SELECT count(*) FROM places WHERE ${among("rowid", rows)} AND ${filter.sqlByKey}", rows + filter.values) { it.getInt(0) }.first()
+                        release.database.query("SELECT count(*) FROM places WHERE ${among("rowid", rows)} AND ${filter.sqlByKey}", rows + filter.values) { it.getInt(0) }.first()
                     }
                 }
             val total = count(filter)
@@ -265,7 +314,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         val places = ArrayList<PlaceSummary>()
         // One copy of each kind, status and so on for all the places of it.
         val words = HashMap<String, String>()
-        read { release -> each(release.database, filter, readsRecords = true) { row -> if (filter.takes(row)) row.summary { words.getOrPut(it) { it } }?.let(places::add) } }
+        read { release, laid -> each(release.database, laid, filter, readsRecords = true) { row -> if (filter.takes(row)) row.summary { words.getOrPut(it) { it } }?.let(places::add) } }
         return places.apply { sortBy { it.id } }
     }
 
@@ -295,15 +344,22 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         val no = IntArray(asked.size)
         val byKind = HashMap<Kind, Int>()
         var unknown = 0
-        read { release ->
+        read { release, laid ->
             if (asked.isEmpty() && filter.isAllSql) {
-                query(release.database, "SELECT CASE WHEN length(kind) <= 10000 THEN kind END, count(*) FROM places WHERE ${filter.sql} GROUP BY kind", filter.values) {
-                    val kind = Kind(it.textOrNull(0).orEmpty())
-                    byKind[kind] = (byKind[kind] ?: 0) + it.getInt(1)
+                fun add(kind: String?, count: Int) {
+                    val key = Kind(kind.orEmpty())
+                    byKind[key] = (byKind[key] ?: 0) + count
                 }
+                val sql = "SELECT CASE WHEN length(kind) <= 10000 THEN kind END, count(*) FROM places WHERE"
+                release.database.query("$sql ${filter.sql} GROUP BY kind", filter.values) { add(it.textOrNull(0), it.getInt(1)) }
+                for (some in laid.replaced.chunked(PAGE)) {
+                    release.database.query("$sql ${among("id", some)} AND ${filter.sqlByKey} GROUP BY kind", some + filter.values) { add(it.textOrNull(0), -it.getInt(1)) }
+                }
+                for (row in laid.places.values) if (filter.takesOwn(row)) add(row.kind, 1)
+                byKind.values.removeAll { it == 0 }
                 return@read
             }
-            each(release.database, filter, readsRecords = asked.isNotEmpty() || filter.readsRecords) { row ->
+            each(release.database, laid, filter, readsRecords = asked.isNotEmpty() || filter.readsRecords) { row ->
                 if (filter.takes(row)) {
                     val kind = Kind(row.kind.orEmpty())
                     byKind[kind] = (byKind[kind] ?: 0) + 1
@@ -323,11 +379,11 @@ public class Places private constructor(private val updater: Updater) : Closeabl
     }
 
     /**
-     * How many places the release holds.
+     * How many places there are: the release's, with the app's own data over them.
      *
      * @throws PlacesException when the database cannot be read.
      */
-    public fun count(): Int = read { query(it.database, "SELECT count(*) FROM places") { it.getInt(0) }.first() }
+    public fun count(): Int = read { release, laid -> release.database.query("SELECT count(*) FROM places") { it.getInt(0) }.first() - laid.replaced.size + laid.places.size }
 
     /**
      * Every place, by id.
@@ -350,23 +406,24 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      */
     public fun forEach(action: (Place) -> Unit) {
         // The release is held throughout, so an update cannot take it away half way.
-        read { release ->
-            pages(release.database, RECORD, { it.textOrNull(1) }) { records -> for (record in records) record?.let(::readable)?.let(action) }
+        read { release, laid ->
+            for (row in laid.places.values) row.text?.let(::readable)?.let(action)
+            pages(release.database, RECORD, { if (it.getLong(0) in laid.replacedRows) null else it.textOrNull(1) }) { records -> for (record in records) record?.let(::readable)?.let(action) }
         }
     }
 
     // Reading
 
-    private fun open(): OpenRelease = updater.current ?: throw IllegalStateException("the places were closed")
+    private fun open(): OpenRelease = updater.copies.read ?: throw IllegalStateException("the places were closed")
 
-    /** Runs `use` on the open release, which stays open until it is done. */
-    private inline fun <T> read(use: (OpenRelease) -> T): T {
+    /** Runs `use` on the open release, which stays open until it is done, and the app's own data over it. */
+    private inline fun <T> read(use: (OpenRelease, Laid) -> T): T {
         while (true) {
             val release = open()
             // One that has just been replaced: the new one is there by now.
             if (!release.acquire()) continue
             try {
-                return use(release)
+                return use(release, release.laid(updater.own))
             } catch (error: PlacesException) {
                 if (error.cause is SQLiteDatabaseCorruptException) updater.noteDamage(release)
                 throw error
@@ -376,23 +433,12 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         }
     }
 
-    /** Every row a query answers, with SQLite's errors as this package's own. */
-    private fun <T> query(database: SQLiteDatabase, sql: String, values: List<Any> = emptyList(), read: (Cursor) -> T): List<T> =
-        try {
-            database.rows(sql, values, read)
-        } catch (error: SQLiteException) {
-            throw PlacesException("the database could not be read: ${error.message}", error)
-        } catch (error: IllegalStateException) {
-            // What Android 7 and 8 throw for a row they cannot fit in memory.
-            throw PlacesException("the database could not be read: ${error.message}", error)
-        }
-
     /** Every row of the places, a few at a time, so other threads' calls get their turn on the connection. */
     private fun <T> pages(database: SQLiteDatabase, columns: String, read: (Cursor) -> T, use: (List<T>) -> Unit) {
         // By rowid, which always moves on, whatever a damaged id holds.
         var last = Long.MIN_VALUE
         while (true) {
-            val rows = query(database, "SELECT rowid, $columns FROM places WHERE rowid > ? ORDER BY rowid LIMIT $PAGE", listOf(last)) { it.getLong(0) to read(it) }
+            val rows = database.query("SELECT rowid, $columns FROM places WHERE rowid > ? ORDER BY rowid LIMIT $PAGE", listOf(last)) { it.getLong(0) to read(it) }
             val next = rows.lastOrNull()?.first ?: return
             // A damaged file can answer rows out of order, which would never end.
             if (next <= last) throw SQLiteDatabaseCorruptException("its rows are out of order").let { PlacesException("the database could not be read: ${it.message}", it) }
@@ -415,6 +461,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
      */
     private fun locate(
         database: SQLiteDatabase,
+        laid: Laid,
         latitude: Double,
         longitude: Double,
         radiusKm: Double,
@@ -431,11 +478,14 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             values.mapTo(wanted) { it.value }
         }
         for (box in Geometry.boxes(latitude, longitude, radiusKm)) {
-            query(database, sql.toString(), listOf(box.south, box.north, box.west, box.east) + wanted) { row ->
+            laid.inBox(box) { row, location ->
+                if ((kinds == null || kinds.any { it.value == row.kind }) && (groups == null || groups.any { it.value == row.group })) row.id?.let { use(it, location) }
+            }
+            database.query(sql.toString(), listOf(box.south, box.north, box.west, box.east) + wanted) { row ->
                 val id = row.textOrNull(0)
                 val lat = row.doubleOrNull(1)
                 val lon = row.doubleOrNull(2)
-                if (id != null && lat != null && lon != null) use(id, Location(lat, lon))
+                if (id != null && lat != null && lon != null && id !in laid.replaced) use(id, Location(lat, lon))
             }
         }
     }
@@ -443,36 +493,37 @@ public class Places private constructor(private val updater: Updater) : Closeabl
     /** The rows whose `column`, `id` or `rowid`, is one of up to [PAGE] keys and for which the filter's SQL holds, in no set order. */
     private fun rows(database: SQLiteDatabase, column: String, keys: List<Any>, filter: Filter, readsRecords: Boolean): List<PlaceRow> {
         val sql = "SELECT ${PlaceRow.COLUMNS}, ${if (readsRecords) RECORD else "NULL"} FROM places WHERE ${among(column, keys)} AND ${filter.sqlByKey}"
-        return query(database, sql, keys + filter.values, ::PlaceRow)
+        return database.query(sql, keys + filter.values) { PlaceRow(it) }
     }
 
-    private fun among(column: String, keys: List<Any>) = "$column IN (${keys.joinToString(", ") { "?" }})"
-
-    /** Calls `use` with every row for which the filter's SQL holds and whose id it takes. Records are read a few at a time, so other threads' calls get their turn on the connection. */
-    private inline fun each(database: SQLiteDatabase, filter: Filter, readsRecords: Boolean, use: (PlaceRow) -> Unit) {
+    /** Calls `use` with every row for which the filter's columns and ids hold, the app's own places among them. Records are read a few at a time, so other threads' calls get their turn on the connection. */
+    private inline fun each(database: SQLiteDatabase, laid: Laid, filter: Filter, readsRecords: Boolean, use: (PlaceRow) -> Unit) {
+        for (row in laid.places.values) if (filter.holdsFor(row)) use(row)
         filter.ids?.let { ids ->
-            for (some in ids.chunked(PAGE)) rows(database, "id", some, filter, readsRecords).forEach(use)
+            for (some in ids.filter { it !in laid.replaced }.chunked(PAGE)) rows(database, "id", some, filter, readsRecords).forEach(use)
             return
         }
-        val found = query(database, "SELECT rowid, CASE WHEN length(id) <= 10000 THEN id END FROM places WHERE ${filter.sql}", filter.values) { row -> row.getLong(0).takeIf { filter.takes(row.textOrNull(1).orEmpty()) } }
+        val found = database.query("SELECT rowid, CASE WHEN length(id) <= 10000 THEN id END FROM places WHERE ${filter.sql}", filter.values) { row -> row.getLong(0).takeIf { it !in laid.replacedRows && filter.takes(row.textOrNull(1).orEmpty()) } }
         for (some in found.filterNotNull().sorted().chunked(PAGE)) rows(database, "rowid", some, filter, readsRecords).forEach(use)
     }
 
     /**
      * The first `limit` of the places found that pass the filter, each found
-     * by its `column`, `id` or `rowid`. One whose record cannot be read is left out.
+     * by its `column`, `id` or `rowid`, or by `own` among the app's own. One whose record cannot be read is left out.
      */
-    private fun <T> readable(database: SQLiteDatabase, found: List<T>, column: String, key: (T) -> Any, id: (T) -> String, limit: Int, filter: Filter): List<Pair<T, Place>> {
+    private fun <T> readable(database: SQLiteDatabase, found: List<T>, column: String, key: (T) -> Any, own: (T) -> PlaceRow?, id: (T) -> String, limit: Int, filter: Filter): List<Pair<T, Place>> {
         val places = ArrayList<Pair<T, Place>>()
         val wanted = found.filter { filter.takes(id(it)) }
         var at = 0
         var size = minOf(limit, PAGE)
         while (at < wanted.size && places.size < limit) {
             val some = wanted.subList(at, minOf(at + size, wanted.size))
-            val rows = rows(database, column, some.map(key), filter, readsRecords = true).associateBy<_, Any?> { if (column == "rowid") it.row else it.id }
+            val rows = rows(database, column, some.filter { own(it) == null }.map(key), filter, readsRecords = true).associateBy<_, Any?> { if (column == "rowid") it.row else it.id }
             for (one in some) {
                 if (places.size == limit) break
-                val place = rows[key(one)]?.takeIf { filter.takes(it) }?.text?.let(::readable) ?: continue
+                val mine = own(one)
+                val row = if (mine != null) mine.takeIf(filter::takesOwn) else rows[key(one)]?.takeIf { filter.takes(it) }
+                val place = row?.text?.let(::readable) ?: continue
                 places += one to place
             }
             at += some.size
@@ -482,15 +533,26 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         return places
     }
 
-    private fun resolve(database: SQLiteDatabase, id: String): String? {
-        if (query(database, "SELECT 1 FROM places WHERE id = ?", listOf(id)) { }.isNotEmpty()) return id
-        return query(database, "SELECT p.id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id = ?", listOf(id)) { it.textOrNull(0) }.firstOrNull()
+    /** The id a stored id points at now, with the app's own data over the release. */
+    private fun resolve(database: SQLiteDatabase, laid: Laid, id: String): String? {
+        val to = laid.follow(id)
+        val now = if (to in laid.places) to else inRelease(database, to)
+        return now?.takeIf { !laid.isHidden(it) }
     }
 
-    /** A place's row. The record is null when it is not text, or too long. */
-    private class Row(val record: String?)
+    /** The id a place of the release has now. */
+    private fun inRelease(database: SQLiteDatabase, id: String): String? {
+        if (database.query("SELECT 1 FROM places WHERE id = ?", listOf(id)) { }.isNotEmpty()) return id
+        return database.query("SELECT p.id FROM merged m JOIN places p ON p.id = m.merged_into WHERE m.id = ?", listOf(id)) { it.textOrNull(0) }.firstOrNull()
+    }
 
-    private fun row(database: SQLiteDatabase, id: String): Row? = query(database, "SELECT $RECORD FROM places WHERE id = ?", listOf(id)) { Row(it.textOrNull(0)) }.firstOrNull()
+    /** The release's place with an id it has. */
+    private fun record(database: SQLiteDatabase, id: String): Place? {
+        // In a list, as a record that is not text, or too long, is null.
+        val found = database.query("SELECT $RECORD FROM places WHERE id = ?", listOf(id)) { it.textOrNull(0) }.ifEmpty { return null }
+        // Not null, which says the place was removed.
+        return Place.fromRecord(found.first() ?: throw PlacesException("the record of $id is not text that can be read"))
+    }
 
     /** The place, or null when its record is not one that can be read. */
     private fun readable(record: String): Place? =
@@ -501,12 +563,6 @@ public class Places private constructor(private val updater: Updater) : Closeabl
         }
 
     public companion object {
-        /** The record, or null when it is over 60 times the longest there is: Android fails to read a row over 2 MB. */
-        private const val RECORD = "CASE WHEN length(record) <= 400000 THEN record END"
-
-        /** How many places are read at a time. SQLite takes 999 `?` on every Android. */
-        private const val PAGE = 500
-
         /** The newest `format_version` this package reads. Releases of this format or lower are read, whatever their `format_minor`. */
         public const val SUPPORTED_FORMAT_VERSION: Int = 13
 
@@ -544,6 +600,10 @@ public class Places private constructor(private val updater: Updater) : Closeabl
          * @param downloadsWhenMissing Whether to download the latest release
          *   when there is no copy at all. With false, `open` throws an
          *   [OpenException] with [OpenException.isNoCopy] instead. With `checksForUpdates` false too, it makes no request.
+         * @param holdsUpdates Whether a newer release that has been downloaded, checked and stored waits for [swapIn]
+         *   rather than being swapped in at once, unless a read has found the open one damaged. The next launch opens
+         *   the newer one either way. While one waits, a second database of about 150 MB is on disk.
+         * @param own The app's own places and edits, laid over the release from the start: see [setOwn].
          * @param manifestUrl The manifest to follow. Must be https.
          * @param downloader Makes the requests. Defaults to [HttpDownloader].
          * @param rewriteUrl Changes a data file's url before it is fetched, for
@@ -553,7 +613,7 @@ public class Places private constructor(private val updater: Updater) : Closeabl
          *   one opening starts included, but not the download that opening waits
          *   for. It is called on no particular thread, and not after [close].
          * @throws OpenException when there is no copy to open and none could be, or was to be, downloaded.
-         * @throws IllegalArgumentException for a `manifestUrl` that is not https.
+         * @throws IllegalArgumentException for a `manifestUrl` that is not https, or `own` data that is not right.
          */
         public suspend fun open(
             context: Context,
@@ -561,12 +621,14 @@ public class Places private constructor(private val updater: Updater) : Closeabl
             bundled: BundledRelease? = null,
             checksForUpdates: Boolean = true,
             downloadsWhenMissing: Boolean = true,
+            holdsUpdates: Boolean = false,
+            own: OwnData = OwnData(),
             manifestUrl: String = DEFAULT_MANIFEST_URL,
             downloader: ReleaseDownloader = HttpDownloader(),
             rewriteUrl: ((String) -> String)? = null,
             onUpdate: ((UpdateResult) -> Unit)? = null,
         ): Places {
-            val settings = Updater.Settings(bundled, manifestUrl, rewriteUrl, downloader, onUpdate)
+            val settings = Updater.Settings(bundled, manifestUrl, rewriteUrl, downloader, onUpdate, holdsUpdates = holdsUpdates, own = CheckedOwn(own))
             return open({ FileStore(folder ?: File(context.noBackupFilesDir, "opencampingdb")) }, settings, checksForUpdates, downloadsWhenMissing)
         }
 
