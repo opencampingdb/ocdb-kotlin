@@ -1,6 +1,9 @@
 package io.github.opencampingdb.places
 
-/** The attribution every screen that shows Open Camping DB data must show. */
+/**
+ * The attribution every screen that shows Open Camping DB data must show. A phone app may show a shorter line where
+ * space is tight: https://github.com/opencampingdb/data/blob/main/docs/connecting/attribution.md#a-short-line-in-phone-apps
+ */
 public object Attribution {
     /** The line to show. Prefer [Places.attribution], which is the open release's own. */
     public const val TEXT: String = "© OpenStreetMap contributors, Open Camping DB. Addresses: G-NAF and suburb boundaries © Geoscape Australia"

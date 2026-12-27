@@ -35,6 +35,11 @@ kotlin {
     compilerOptions { allWarningsAsErrors = true }
 }
 
+// Robolectric downloads its Android itself, from Maven Central unless told: see settings.gradle.kts.
+tasks.withType<Test>().configureEach {
+    systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+}
+
 dependencies {
     // `update` and `open` are suspend functions, so an app needs it too.
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")

@@ -104,7 +104,10 @@ private fun Fact(place: Place, title: String, value: Boolean?, key: String) {
     Text("$title: ${if (isUsual) (if (value) "usually" else "usually not") else (if (value) "yes" else "no")}")
 }
 
-/** The line every screen that shows the data must show. */
+/**
+ * The line every screen that shows the data must show. In a phone app, a map or a list may show a shorter line where
+ * space is tight, if tapping it opens a credits screen: see Attribution in the package's README.
+ */
 @Composable
 private fun AttributionLine(text: String) {
     val browser = LocalUriHandler.current
