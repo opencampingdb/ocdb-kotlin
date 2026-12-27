@@ -94,12 +94,7 @@ public class Place private constructor(
 
     /** What to show for the place: its name, else its Label, else its kind's label. */
     public val displayName: DisplayName
-        get() {
-            if (!name.isNullOrBlank()) return DisplayName(name, DisplayName.Source.NAME)
-            val label = label?.text
-            if (!label.isNullOrBlank()) return DisplayName(label, DisplayName.Source.LABEL)
-            return DisplayName(kind.label, DisplayName.Source.KIND)
-        }
+        get() = displayName(name, label, kind)
 
     override fun equals(other: Any?): Boolean = other is Place && record == other.record
 

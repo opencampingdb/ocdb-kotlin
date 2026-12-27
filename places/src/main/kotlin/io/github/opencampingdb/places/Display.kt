@@ -37,6 +37,13 @@ public class DisplayName internal constructor(public val text: String, public va
     override fun toString(): String = "DisplayName(text=$text, source=$source)"
 }
 
+/** What to show for a place: its name, else its Label, else its kind's label. */
+internal fun displayName(name: String?, label: PlaceLabel?, kind: Kind): DisplayName {
+    if (!name.isNullOrBlank()) return DisplayName(name, DisplayName.Source.NAME)
+    if (label != null && label.text.isNotBlank()) return DisplayName(label.text, DisplayName.Source.LABEL)
+    return DisplayName(kind.label, DisplayName.Source.KIND)
+}
+
 /** Every kind this version of the package knows. */
 public val Kind.Companion.all: List<Kind> get() = knownKinds.keys.sorted().map(::Kind)
 

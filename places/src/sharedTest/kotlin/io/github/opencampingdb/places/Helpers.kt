@@ -155,10 +155,11 @@ class TestRelease(
             for (place in places) {
                 val location = place.getJSONObject("location")
                 db.execSQL(
-                    "INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+                    "INSERT INTO places VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
                     arrayOf<Any?>(
                         place.getString("id"), place.opt("name") as? String, place.getString("kind"), place.getString("group"), location.getDouble("lat"),
-                        location.getDouble("lon"), place.getString("status"), place.getString("updated"), place.toString(),
+                        location.getDouble("lon"), place.getString("status"), place.opt("state") as? String, place.opt("standing") as? String,
+                        place.getString("updated"), place.toString(),
                     ),
                 )
             }
